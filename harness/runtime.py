@@ -112,6 +112,7 @@ class RuntimeAgent(DefaultAgent):
                 "tool_calls": self.env.backend.tool_calls,
                 "backend_type": type(self.env.backend).__qualname__,
                 "context_type": type(self.model.policy).__qualname__,
+                "context_state": self.model.policy.snapshot() if hasattr(self.model.policy, "snapshot") else None,
                 "visible_feedback": getattr(self.env.backend, "visible_feedback", False),
                 "task": self.extra_template_vars["task"], "config": self.config.model_dump(mode="json")}
 
@@ -155,6 +156,8 @@ class RuntimeAgent(DefaultAgent):
                 or prior["visible_feedback"] != getattr(self.env.backend, "visible_feedback", False)
                 or task != prior["task"] or prior["config"] != self.config.model_dump(mode="json")):
             raise ValueError("Cannot resume from this model, task or runtime configuration")
+        if hasattr(self.model.policy, "restore"):
+            self.model.policy.restore(prior["context_state"])
         self.resume_state = state
         self.n_calls, self.cost = prior["n_calls"], prior["cost"]
         self._start_time, self.n_consecutive_format_errors = prior["start_time"], prior["format_errors"]

@@ -65,7 +65,7 @@ def stop_before_request(reason):
 class DeepSeekModel:
     def __init__(self, *, api_key, ledger_path, max_calls, budget_cny,
                  observation_template="", format_error_template="", budget_manager=None,
-                 resume_checkpoint=None):
+                 resume_checkpoint=None, record_view=None):
         if not api_key or not api_key.strip():
             raise ProviderError("Missing DeepSeek credential")
         budget = Decimal(budget_cny)
@@ -82,6 +82,7 @@ class DeepSeekModel:
         self.observation_template = observation_template
         self.format_error_template = format_error_template
         self.budget_manager = budget_manager
+        self.record_view = record_view
         if resume_checkpoint is None:
             self.path.touch(exist_ok=False)  # never erase or silently restart a paid ledger
         else:
@@ -161,7 +162,9 @@ class DeepSeekModel:
         finally:
             conn.close()
 
-    def complete(self, messages, *, tools=None, max_tokens=OUTPUT_LIMIT):
+    def complete(self, messages, *, tools=None, max_tokens=OUTPUT_LIMIT, purpose="agent"):
+        if purpose not in ("agent", "summary"):
+            raise ValueError("Unknown request purpose")
         if self.blocked:
             raise ProviderError("Previous call has not been safely settled")
         if self.calls >= self.max_calls:
@@ -196,11 +199,13 @@ class DeepSeekModel:
         role_bytes = Counter()
         for message in clean:
             role_bytes[message["role"]] += len(compact(message))
+        if self.record_view is not None:
+            self.record_view(self.calls + 1, purpose, payload)
         started = time.time()
         self.calls += 1
         self.cost_upper_cny += reserve
         self.blocked = True
-        self.record("reserved", requested_model=MODEL, parameters=MODEL_KWARGS, max_tokens=max_tokens,
+        self.record("reserved", purpose=purpose, requested_model=MODEL, parameters=MODEL_KWARGS, max_tokens=max_tokens,
                     prompt_upper_tokens=prompt_upper, reserve_cny=str(reserve),
                     prompt_message_bytes_by_role=dict(role_bytes), wire_sha256=hashlib.sha256(wire).hexdigest(),
                     **({"context_prompt_upper": quote.prompt_upper} if quote is not None else {}))
@@ -228,7 +233,7 @@ class DeepSeekModel:
             tiers = {tariff(t) for t in (started, response["created"], completed)}
             tier = tiers.pop() if len(tiers) == 1 else "unknown"
             estimated = {"peak": charge, "off_peak": charge / 2}.get(tier)
-            self.record("settled", response_id=response["id"], response_model=returned,
+            self.record("settled", purpose=purpose, response_id=response["id"], response_model=returned,
                         documented_alias_version=DOCUMENTED_VERSION, system_fingerprint=response.get("system_fingerprint"),
                         created=response["created"], latency_seconds=round(completed-started, 3), usage=usage,
                         finish_reason=response["choices"][0]["finish_reason"], tariff=tier,

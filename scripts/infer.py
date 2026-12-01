@@ -1,6 +1,8 @@
 """Run the pinned mini-SWE-agent loop on one predeclared, issue-only input."""
 
 import argparse
+from decimal import Decimal
+import gzip
 import json
 import os
 from pathlib import Path
@@ -45,7 +47,7 @@ def git_snapshot(task, directory):
     subprocess.run(git + ["config", "core.bare", "false"], check=True)
 
 
-def run_task(task, key, directory, *, options=None, run_id=None, fixture=False):
+def run_task(task, key, directory, *, options=None, run_id=None, fixture=False, study_policy=None, budget="0.99"):
     import yaml
     from minisweagent import __version__, package_dir
     from minisweagent.agents.default import DefaultAgent
@@ -115,10 +117,15 @@ def run_task(task, key, directory, *, options=None, run_id=None, fixture=False):
         if key or not options or not options.checkpoints:
             raise ValueError("Integration fixture requires checkpoints and a credential-free process")
         transport = ScriptedTransport
+    def record_view(number, purpose, payload):
+        with gzip.open(EVIDENCE / "request_views.jsonl.gz", "at", encoding="utf-8", compresslevel=3) as out:
+            out.write(json.dumps({"call": number, "purpose": purpose, "payload": payload},
+                                 ensure_ascii=False, separators=(",", ":")) + "\n")
+
     model = transport(api_key=key or "offline-fixture-credential",
                       ledger_path=EVIDENCE / ("synthetic_calls.jsonl" if fixture else "model_calls.jsonl"),
                       max_calls=1 if fixture else (49 if task["role"] == "smoke" else 50),
-                      budget_cny="0.99", budget_manager=manager,
+                      budget_cny=budget, budget_manager=manager, record_view=record_view if study_policy else None,
                           observation_template=config["model"]["observation_template"],
                           format_error_template=config["model"]["format_error_template"])
     # The original image may contain Git history and root-owned setup scripts.
@@ -169,7 +176,13 @@ def run_task(task, key, directory, *, options=None, run_id=None, fixture=False):
                           instance_id=task["instance_id"], base_commit=task["base_commit"],
                           workspace_id=container, redact=(key,) if key else ()) if options.checkpoints else None)
             capture = DockerWorkspace(container, task["base_commit"]).capture if checkpoint else None
-            agent = RuntimeAgent(model, env, checkpoint=checkpoint, capture=capture,
+            context = None
+            if study_policy:
+                status["study_policy"] = study_policy
+                if study_policy != "full":
+                    from harness.context import make_policy
+                    context = make_policy(study_policy, model, lambda e: append_event("context.jsonl", e))
+            agent = RuntimeAgent(model, env, checkpoint=checkpoint, capture=capture, context=context,
                                  record=lambda e: append_event("events.jsonl", e),
                                  trajectory=lambda data: write_json(EVIDENCE / "trajectory.json", data, secret=key),
                                  **agent_config)
@@ -215,8 +228,15 @@ def main():
     parser.add_argument("--no-checkpoints", action="store_true")
     parser.add_argument("--plain-tools", action="store_true")
     parser.add_argument("--visible-feedback", action="store_true")
+    parser.add_argument("--study-policy", choices=["full", "mask", "summary"])
+    parser.add_argument("--budget", default="0.99")
     args = parser.parse_args()
     task_id = args.instance_id
+    if args.study_policy:
+        if not args.runtime or args.fixture or not Decimal("0.05") <= Decimal(args.budget) <= Decimal("0.99"):
+            parser.error("Invalid study profile or task budget")
+    elif args.budget != "0.99":
+        parser.error("Budget allocation requires a study profile")
     if not args.runtime and any((args.fixture, args.uncalibrated, args.no_checkpoints,
                                  args.plain_tools, args.visible_feedback)):
         parser.error("Optional runtime controls require --runtime")
@@ -231,8 +251,8 @@ def main():
     sys.path.insert(0, str(ROOT))
     options = None
     start = time.monotonic()
-    manifest = json.loads((ROOT / "experiments/tasks.json").read_text(encoding="utf-8"))
-    task, = [entry for entry in manifest["tasks"] if entry["instance_id"] == task_id]
+    from scripts.study_tasks import lookup
+    task = lookup(task_id, study=bool(args.study_policy))
     EVIDENCE.mkdir(exist_ok=True)
     if PREDICTION.exists() or any(p.name != "resources.csv" and p.name != "probe.jsonl" for p in EVIDENCE.iterdir()):
         raise SystemExit("Refusing to replace a previous task run")
@@ -252,7 +272,8 @@ def main():
                 from harness.runtime import RuntimeOptions
                 options = RuntimeOptions(not args.uncalibrated, not args.no_checkpoints,
                                          not args.plain_tools, args.visible_feedback)
-            run_task(task, key, Path(temporary), options=options, run_id=run_id, fixture=args.fixture)
+            run_task(task, key, Path(temporary), options=options, run_id=run_id, fixture=args.fixture,
+                     study_policy=args.study_policy, budget=args.budget)
         except Exception as exc:
             if not (EVIDENCE / "status.json").exists():
                 write_json(EVIDENCE / "status.json", {"instance_id": task_id, "exit_status": type(exc).__name__,

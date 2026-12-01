@@ -15,7 +15,9 @@ else
   export INSTANCE="$1"
   prediction="$2"
   [[ "$INSTANCE" != sympy__sympy-20590 ]]
-  task=$(jq -ce --arg id "$INSTANCE" '.tasks | map(select(.instance_id == $id)) | select(length == 1) | first' experiments/tasks.json)
+  flags=()
+  if [[ "${CONTEXT_STUDY:-}" == true ]]; then flags+=(--study); fi
+  task=$(python scripts/study_tasks.py "$INSTANCE" "${flags[@]}")
   DATA_REV=$(jq -er '.revision' experiments/tasks.json)
   IMAGE=$(jq -er '.image' <<< "$task")
   digest=$(jq -er '.image_digest' <<< "$task")
