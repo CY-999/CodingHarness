@@ -1,6 +1,6 @@
 {
   "discovery_policy": "verified-evidence",
-  "frozen_policy": null,
+  "frozen_policy": "verified-evidence",
   "offline_evidence": {
     "episodes": 28,
     "decisions": 724,
@@ -23,5 +23,23 @@
     "harness/runtime.py": "5405db618680210909821377eb7a7b43e7d2cb81cf762ed8e5dc2dbc927a0c0b",
     "harness/replay.py": "9af4b212eb10788beb8b3ba774da2a985ef0e75225c1ceb17c3604c436fc4a42",
     "scripts/infer.py": "74281922fb276b292997a9e357defdf8a6cd28572c9a77a5be49ab51135cdc64"
-  }
+  },
+  "ablation_outcome": "retained",
+  "original_incumbent": "verified-evidence",
+  "iteration_outcome": "retained",
+  "freeze_source_runs": {
+    "verified-evidence": [
+      46672574064,
+      46673601905
+    ],
+    "stable-evidence": [
+      46675333148,
+      46675354476
+    ],
+    "readiness-evidence": [
+      46678199756,
+      46678215585
+    ]
+  },
+  "freeze_reason": "Original two-task ablation retained. Two-task readiness comparison retained"
 }
