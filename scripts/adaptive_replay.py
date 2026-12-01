@@ -11,7 +11,7 @@ from harness.adaptive import attach_receipts
 from harness.context import make_policy
 from harness.replay import ProxyTokenizer, wire_messages
 from scripts.context_diagnosis import references
-from scripts.context_study import ROOT, STORE as HISTORICAL, read, save
+from scripts.context_study import ROOT, STORE as HISTORICAL, read
 from scripts.deepseek_model import compact
 
 
@@ -94,7 +94,30 @@ def main():
                             median_run_input=median(m["totals"]["message_tokens"] for m in measures),
                             changed_runs=sum(m["first_treated"] is not None for m in measures))
     OUT.mkdir(parents=True,exist_ok=True)
-    save(OUT/"offline.json",dict(tokenizer_sha256=vocab.digest,totals=totals,runs=runs))
+    result = dict(tokenizer_sha256=vocab.digest,totals=totals,runs=runs)
+    path = OUT / "offline.json"
+    if path.exists():
+        # Preserve the registered artifact, including its original timing and file digest.
+        # Wall-clock measurements vary across replays; every other field must agree.
+        selection = ROOT / "experiments/adaptive-selection.json"
+        if selection.exists():
+            expected = read(selection)["offline_evidence"]["source_digest"]
+            if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                raise ValueError("Registered offline artifact digest mismatch")
+        frozen = read(path)
+        def without_timing(record):
+            groups = list(record["totals"].values())
+            groups.extend(p["totals"] for r in record["runs"] for p in r["policies"].values())
+            for group in groups:
+                group.pop("selector_ns",None)
+            return record
+        if without_timing(frozen) != without_timing(result):
+            raise ValueError("Counterfactual replay differs from the frozen offline evidence")
+        print("Verified all deterministic fields of the frozen offline evidence")
+    else:
+        with path.open("x",encoding="utf8") as f:
+            json.dump(result,f,indent=2,ensure_ascii=False)
+            f.write("\n")
     print(json.dumps(totals,indent=2))
 
 

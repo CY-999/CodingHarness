@@ -1,5 +1,7 @@
 # CodingHarness
 
+自适应上下文研究在工具反馈首次进入请求时选择证据，并按代码差异与本地测试范围跟踪验证状态。固定样本、模型参数和仓库镜像后，在独立 Runner 上分别推理和评分。可在仓库根目录执行 `python -m scripts.adaptive_study status` 查看阶段账本，执行 `python -m scripts.adaptive_report` 用已归档的请求和评分复算结果。[方法](docs/adaptive-context.md) · [真实结果](docs/adaptive-results.md) · [实验协议](experiments/adaptive-protocol.md)
+
 上下文实验使用同一 Reliable Runtime 比较完整历史、早期工具观测屏蔽及递归摘要。[研究与选窗](docs/context-policies.md) · [开发集及实验协议](experiments/context-protocol.md) · [实证结果](docs/context-results.md) · [逐题指标](docs/context-tables.md)
 
 复算时在仓库根目录执行 `python -m scripts.test`。已下载的私有运行可用 `python -m scripts.context_study report` 汇总账本，`python -m scripts.study_traces` 核对请求与轨迹，`python -m scripts.study_report --out <新的 Markdown 路径>` 生成逐题表。真实运行入口为 `python -m scripts.context_study drive <wave>`，按阶段账本单并发派发。`runtime`、`paired`、`summary` 分别对应旧任务、配对开发集及预先指定的摘要臂。同题事后诊断使用 `summary-length`，只提高辅助摘要的输出上限。独立补充评分使用 `requests-regrade` 与 `candidate`，单独记录原补丁及终态候选的评分。上下文实验的云端产物保留 3 天，本地原始证据及校验和按运行 ID 保存在 `artifacts/context-study/`。
