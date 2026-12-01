@@ -35,7 +35,8 @@ class RequestView:
 
     def query(self, messages):
         # An experimental policy cannot mutate canonical messages, including tool metadata.
-        return self.transport.query(self.policy.select(deepcopy(messages)))
+        history = messages if type(self.policy) is FullHistory else deepcopy(messages)
+        return self.transport.query(self.policy.select(history))
 
     def __getattr__(self, name):
         return getattr(self.transport, name)

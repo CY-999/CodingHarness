@@ -16,6 +16,7 @@ from harness.checkpoint import _atomic, _locked
 
 REPO = "CY-999/CodingHarness"
 WORKFLOW = ".github/workflows/runtime-check.yml"
+GRADE_WORKFLOW = ".github/workflows/baseline.yml"
 NAMES = {"runtime-evidence", "official-evidence", "candidate-prediction"}
 
 
@@ -24,10 +25,10 @@ def api(path, **kwargs):
                           timeout=180, stdin=subprocess.DEVNULL, **kwargs)
 
 
-def lookup(run_id):
+def lookup(run_id, workflow=WORKFLOW):
     run = json.loads(api(f"actions/runs/{run_id}", stdout=subprocess.PIPE).stdout)
     if (str(run["id"]) != run_id or run["repository"]["full_name"] != REPO or not run["repository"]["private"]
-            or run["head_repository"]["full_name"] != REPO or run["path"] != WORKFLOW
+            or run["head_repository"]["full_name"] != REPO or run["path"] != workflow
             or run["event"] != "workflow_dispatch" or run["head_branch"] != "main" or run["run_attempt"] != 1):
         raise ValueError("Expected a first-attempt manual runtime check on private main")
     return run
@@ -38,7 +39,53 @@ def digest(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def collect(run, root=ROOT / "artifacts"):
+def grade_comparison(folder, source_id, conclusion):
+    source = folder.parent / str(source_id)
+    ledger = json.loads((source / "collection.json").read_bytes())
+    identity = ledger["identity"]
+    if (not ledger["complete"] or identity["repo"] != REPO or identity["workflow"] != WORKFLOW
+            or identity["run_id"] != source_id or identity["attempt"] != 1):
+        raise ValueError("Source must be the archived private candidate-producing runtime check")
+    filename = "candidate-prediction.zip"
+    if digest(source / filename) != ledger["sha256"][filename]:
+        raise ValueError("Candidate archive digest changed")
+    with zipfile.ZipFile(source / filename) as z:
+        prediction = json.loads(z.read("prediction.jsonl"))
+    if prediction["model_name_or_path"] != "runtime-candidate" or not prediction["model_patch"]:
+        raise ValueError("Expected an explicit nonempty runtime candidate")
+    candidate = prediction["model_patch"].encode("utf-8")
+    out = {"source_run": source_id, "instance_id": prediction["instance_id"], "bytes": len(candidate),
+           "candidate_sha256": hashlib.sha256(candidate).hexdigest(), "source_selection": "unavailable",
+           "applied_patch_comparison": "unavailable"}
+    with zipfile.ZipFile(folder / "job-logs.zip") as logs:
+        steps = [n for n in logs.namelist() if re.fullmatch(r"evaluation/\d+_Run actions_download-artifact@[0-9a-f]{40}\.txt", n)]
+        if len(steps) > 1:
+            raise ValueError("Ambiguous grading download step")
+        if steps:
+            trace = logs.read(steps[0]).decode("utf-8-sig", errors="replace")
+            args = dict(re.findall(r"(?m)^\S+Z\s+(name|run-id): ([^\r\n]+)\r?$", trace))
+            if args.get("name") != "candidate-prediction" or args.get("run-id") != str(source_id):
+                raise ValueError("Grading job selected a different input")
+            out["source_selection"] = "verified from download-action inputs"
+    archive = folder / "evaluation.zip"
+    if archive.is_file():
+        with zipfile.ZipFile(archive) as z:
+            matches = [n for n in z.namelist() if n.endswith("/patch.diff")]
+            target = f"logs/run_evaluation/prediction-{folder.name}-1/runtime-candidate/{prediction['instance_id']}/patch.diff"
+            if matches and matches != [target]:
+                raise ValueError("Unexpected candidate or instance in grading archive")
+            if matches:
+                applied = z.read(target)
+                out["applied_sha256"] = hashlib.sha256(applied).hexdigest()
+                if applied != candidate:
+                    raise ValueError("Applied patch differs from archived candidate")
+                out["applied_patch_comparison"] = "identical"
+    if conclusion == "success" and ("unavailable" in (out["source_selection"], out["applied_patch_comparison"])):
+        raise ValueError("Successful candidate scoring lacks provenance or applied diff")
+    return out
+
+
+def collect(run, root=ROOT / "artifacts", *, source_id=None):
     rid = run["id"]
     if run["status"] != "completed":
         raise ValueError("Wait for the run to complete, including failed jobs")
@@ -46,7 +93,10 @@ def collect(run, root=ROOT / "artifacts"):
     folder = root / str(rid)
     folder.mkdir(parents=True, exist_ok=True)
     manifest = folder / "collection.json"
-    identity = {"repo": REPO, "run_id": rid, "workflow": WORKFLOW, "head_sha": run["head_sha"], "attempt": 1}
+    workflow = GRADE_WORKFLOW if source_id is not None else WORKFLOW
+    identity = {"repo": REPO, "run_id": rid, "workflow": workflow, "head_sha": run["head_sha"], "attempt": 1}
+    if source_id is not None:
+        identity["source_run"] = source_id
     def save():
         _atomic(manifest, (json.dumps(state, indent=2) + "\n").encode())
 
@@ -95,12 +145,19 @@ def collect(run, root=ROOT / "artifacts"):
 
         download("github-run.json", None, data=json.dumps(run, indent=2).encode())
         download("github-jobs.json", base + "/attempts/1/jobs?per_page=100")
+        if source_id is not None:
+            jobs = json.loads((folder / "github-jobs.json").read_bytes())
+            states = {j["name"]: j["conclusion"] for j in jobs["jobs"]}
+            if (jobs["total_count"] != 2 or set(states) != {"inference", "evaluation"}
+                    or states["inference"] != "skipped" or states["evaluation"] in (None, "skipped")):
+                raise ValueError("Expected skipped inference and one independent grading job")
         download("github-artifacts.json", base + "/artifacts?per_page=100")
         listing = json.loads((folder / "github-artifacts.json").read_bytes())
         artifacts = listing["artifacts"]
         names = {a["name"] for a in artifacts}
-        if (len(artifacts) != listing["total_count"] or len(names) != len(artifacts) or not names <= NAMES
-                or run["conclusion"] == "success" and names != NAMES):
+        allowed = {"evaluation"} if source_id is not None else NAMES
+        if (len(artifacts) != listing["total_count"] or len(names) != len(artifacts) or not names <= allowed
+                or run["conclusion"] == "success" and names != allowed):
             raise ValueError("Unexpected or incomplete artifact inventory")
         download("job-logs.zip", base + "/attempts/1/logs")
         for entry in artifacts:
@@ -112,6 +169,9 @@ def collect(run, root=ROOT / "artifacts"):
                 raise ValueError("Unexpected artifact digest format")
             download(entry["name"] + ".zip", f"actions/artifacts/{int(entry['id'])}/zip",
                      expected=expected.split(":")[1] if expected else None)
+        if source_id is not None:
+            result = grade_comparison(folder, source_id, run["conclusion"])
+            download("grade-comparison.json", None, data=json.dumps(result, indent=2).encode())
         state["complete"] = True
         save()
     print(folder)
@@ -123,6 +183,9 @@ def main():
     commands.add_parser("dispatch", help="Start one new no-secret integration run on private main")
     for command in ("watch", "collect"):
         commands.add_parser(command).add_argument("run_id", type=int)
+    grade = commands.add_parser("collect-grade", help="Archive independent grading of an existing fixture candidate")
+    grade.add_argument("run_id", type=int)
+    grade.add_argument("source_run_id", type=int)
     args = p.parse_args()
     if args.command == "dispatch":
         metadata = json.loads(subprocess.check_output(["gh", "repo", "view", REPO, "--json", "isPrivate,defaultBranchRef"]))
@@ -134,6 +197,9 @@ def main():
         if (ref["object"]["sha"] != local_sha or b"secrets" in spec or b"--runtime --fixture" not in spec):
             raise ValueError("Dispatch requires synchronized, reviewed main and the no-secret fixture workflow")
         subprocess.run(["gh", "workflow", "run", Path(WORKFLOW).name, "--repo", REPO, "--ref", "main"], check=True)
+        return
+    if args.command == "collect-grade":
+        collect(lookup(str(args.run_id), GRADE_WORKFLOW), source_id=args.source_run_id)
         return
     run = lookup(str(args.run_id))
     if args.command == "watch":

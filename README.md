@@ -1,5 +1,7 @@
 # CodingHarness
 
+可选的可靠性 Runtime 共用冻结基线的循环和任务环境，提供预算校准、状态恢复、候选补丁保全及离线回放。[Runtime 与运行入口](docs/runtime.md) · [预算与误差实测](docs/budget-calibration.md) · [故障注入与官方验收](docs/runtime-validation.md)
+
 Windows 负责研发与离线分析。GitHub Actions 使用两个一次性 Ubuntu Runner，分别运行原始 mini-SWE-agent 控制循环与官方 SWE-bench 补丁验收。[实测结果与轨迹诊断](docs/baseline-results.md) · [架构与扩展点](docs/architecture.md) · [实验约定](experiments/protocol.md) · [上游来源](upstream/SOURCE.md)
 
 ## 运行单题
