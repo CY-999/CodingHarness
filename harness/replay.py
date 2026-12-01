@@ -16,6 +16,7 @@ from typing import Callable
 from tokenizers import Tokenizer
 
 from harness.budget import BudgetManager
+from harness.adaptive import AdaptiveEvidence, with_receipt
 from harness.context import ContextPolicy, FullHistory, SUMMARY_LIMITS, SUMMARY_OUTPUT, make_policy, _digest
 from scripts.deepseek_model import compact, read_usage
 
@@ -363,6 +364,8 @@ def _replay(folder, evidence, policy, manager, on_event, tokenizer, as_recorded)
         elif role == "tool":
             record = pending.pop(message["tool_call_id"], None)
             _check(record and record["returncode"] == extra["returncode"], "tool feedback identity or exit code")
+            if isinstance(policy,AdaptiveEvidence) or (study and isinstance(study.policy,AdaptiveEvidence)):
+                message = with_receipt(message,record)
             encoded = compact(wire_messages([message])[0])
             if encoded not in token_cache:
                 token_cache[encoded] = tokenizer.count(encoded)

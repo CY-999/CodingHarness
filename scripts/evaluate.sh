@@ -126,7 +126,7 @@ docker image inspect --format 'platform={{.Os}}/{{.Architecture}} size_bytes={{.
 sample
 build_lock=''
 case "$INSTANCE" in
-  pytest-dev__pytest-5103|pytest-dev__pytest-8906|pallets__flask-5063) build_lock=requirements/pytest-build.txt ;;
+  pytest-dev__pytest-5103|pytest-dev__pytest-8906|pallets__flask-5063|django__django-16379) build_lock=requirements/pytest-build.txt ;;
   pylint-dev__pylint-7993) build_lock=requirements/pylint-build.txt ;;
 esac
 if [[ -n "$build_lock" ]]; then

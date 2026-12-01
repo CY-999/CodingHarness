@@ -220,6 +220,8 @@ def run_task(task, key, directory, *, options=None, run_id=None, fixture=False, 
 
 
 def main():
+    sys.path.insert(0, str(ROOT))
+    from harness.adaptive import EVIDENCE_POLICIES
     parser = argparse.ArgumentParser()
     parser.add_argument("instance_id")
     parser.add_argument("--runtime", action="store_true")
@@ -228,7 +230,7 @@ def main():
     parser.add_argument("--no-checkpoints", action="store_true")
     parser.add_argument("--plain-tools", action="store_true")
     parser.add_argument("--visible-feedback", action="store_true")
-    parser.add_argument("--study-policy", choices=["full", "mask", "summary", "summary-2048"])
+    parser.add_argument("--study-policy", choices=["full", "mask", "summary", "summary-2048", *EVIDENCE_POLICIES])
     parser.add_argument("--budget", default="0.99")
     args = parser.parse_args()
     task_id = args.instance_id
@@ -248,7 +250,6 @@ def main():
     if not key and not args.fixture:
         raise SystemExit("DEEPSEEK_API_KEY is missing")
     run_id = f'{os.environ["GITHUB_RUN_ID"]}-{os.environ["GITHUB_RUN_ATTEMPT"]}'
-    sys.path.insert(0, str(ROOT))
     options = None
     start = time.monotonic()
     from scripts.study_tasks import lookup

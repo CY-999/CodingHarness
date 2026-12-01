@@ -53,7 +53,10 @@ def study_fixture(path, name):
         response = settle(policy.select(history), msg, "agent", 2048)
         history.append({**msg, "extra":{"response":response,"actions":[action]}})
         tools.append({"command":action["command"], "returncode":0, "index":t+1})
-        history.append({"role":"tool", "tool_call_id":action["tool_call_id"], "content":f"evidence {t}",
+        content = f"evidence {t}"
+        if name.endswith("-evidence"):
+            content += "\n" + "\n".join(f"fixture {i}" for i in range(600))
+        history.append({"role":"tool", "tool_call_id":action["tool_call_id"], "content":content,
                         "extra":{"returncode":0}})
     history.append({"role":"exit","content":"","extra":{"exit_status":"CallLimit"}})
     traj = {"trajectory_format":"mini-swe-agent-1.1","info":{"exit_status":"CallLimit"},"messages":history}
@@ -68,6 +71,16 @@ def study_fixture(path, name):
 
 
 class StudyReplayTests(unittest.TestCase):
+    def test_adaptive_wire_matches_as_recorded(self):
+        for name in ("stable-evidence","verified-evidence"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as root:
+                folder = Path(root)
+                study_fixture(folder/"inference-evidence",name)
+                recorded = replay(folder)
+                self.assertTrue(all(r["selected_matches_recorded"] for r in recorded["steps"]))
+                canonical = replay(folder, policy=FullHistory())
+                self.assertFalse(canonical["steps"][-1]["selected_matches_recorded"])
+
     def test_archived_mask_and_recursive_summary(self):
         for name in ("mask","summary","summary-2048"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as root:

@@ -12,9 +12,10 @@ REVISION = "b0dde1093fe417d83b7184254edf8199c1f0dff5"
 def lookup(instance, *, study=False):
     paths = [ROOT / "experiments/tasks.json"]
     if study:
-        additional = ROOT / "experiments/context-tasks.json"
-        if additional.is_file():
-            paths.append(additional)
+        for name in ("context-tasks.json", "adaptive-tasks.json"):
+            additional = ROOT / "experiments" / name
+            if additional.is_file():
+                paths.append(additional)
     matches = []
     for path in paths:
         manifest = json.loads(path.read_bytes())

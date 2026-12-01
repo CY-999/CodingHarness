@@ -10,6 +10,7 @@ from minisweagent.agents.default import DefaultAgent
 from minisweagent.exceptions import Submitted
 
 from .context import ContextPolicy, FullHistory
+from .adaptive import AdaptiveEvidence, local_receipt
 
 
 @dataclass(frozen=True)
@@ -43,9 +44,10 @@ class RequestView:
 
 
 class ActionJournal:
-    def __init__(self, backend, checkpoint, emit):
+    def __init__(self, backend, checkpoint, emit, *, source_evidence=False):
         self.backend, self.checkpoint, self.emit = backend, checkpoint, emit
         self.turn = self.ordinal = 0
+        self.source_evidence = source_evidence
 
     def __getattr__(self, name):
         return getattr(self.backend, name)
@@ -67,6 +69,9 @@ class ActionJournal:
             raise
         self.finish(action_id, {"status": "returned", "returncode": result["returncode"],
                                 "exception_info": result.get("exception_info", "")})
+        observed = getattr(self.backend, "last_event", None)
+        if self.source_evidence and observed:
+            result = dict(result, extra=dict(result.get("extra",{}), local_evidence=local_receipt(observed)))
         return result
 
     def finish(self, action_id, feedback):
@@ -97,7 +102,8 @@ class RuntimeAgent(DefaultAgent):
                  context: ContextPolicy | None = None, record: Callable[[dict], None],
                  trajectory: Callable[[dict], None], **agent_config):
         super().__init__(RequestView(model, context or FullHistory()),
-                         ActionJournal(backend, checkpoint, self.emit), **agent_config)
+                         ActionJournal(backend, checkpoint, self.emit, source_evidence=isinstance(context,AdaptiveEvidence)),
+                         **agent_config)
         self.checkpoint, self.capture = checkpoint, capture
         self.record, self.trajectory = record, trajectory
         self.resume_state = None
@@ -191,6 +197,16 @@ class RuntimeAgent(DefaultAgent):
         return super().execute_actions(message)
 
     def save(self, path=None, *extra_dicts):
+        capture = self.capture
+        if self.checkpoint and self.env.source_evidence and self.messages[-1]["role"]=="tool":
+            # One existing capture per completed batch. Its stamp describes the batch boundary only.
+            try:
+                snap = capture()
+            except Exception:
+                self.trajectory(self.serialize(*extra_dicts))
+                raise
+            self.messages[-1]["extra"]["workspace_patch_sha256"] = snap.stamp["patch_sha256"]
+            capture = lambda: snap
         data = self.serialize(*extra_dicts)
         self.trajectory(data)
         if self.checkpoint:
@@ -198,5 +214,5 @@ class RuntimeAgent(DefaultAgent):
             if self.messages[-1]["role"] == "exit":
                 self.checkpoint.snapshot(**fields)
             else:
-                self.checkpoint.seal_workspace(self.capture, **fields)
+                self.checkpoint.seal_workspace(capture, **fields)
         return data

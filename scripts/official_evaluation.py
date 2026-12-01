@@ -65,7 +65,7 @@ def main():
                 options["dns_opt"] = ["timeout:1", "attempts:1"]
         wheelhouse = os.environ.get("EVAL_WHEELHOUSE")
         if wheelhouse:
-            wheelhouse_tasks = {"pytest-dev__pytest-5103", "pytest-dev__pytest-8906",
+            wheelhouse_tasks = {"pytest-dev__pytest-5103", "pytest-dev__pytest-8906", "django__django-16379",
                                "pallets__flask-5063", "pylint-dev__pylint-7993"}
             if os.environ["INSTANCE"] not in wheelhouse_tasks or network != "none":
                 raise ValueError("Unexpected offline wheelhouse configuration")

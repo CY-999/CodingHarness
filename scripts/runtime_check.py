@@ -111,7 +111,8 @@ def collect(run, root=ROOT / "artifacts", *, source_id=None, study=False):
     manifest = folder / "collection.json"
     workflow = GRADE_WORKFLOW if source_id is not None else WORKFLOW
     if study:
-        workflow = {"candidate":".github/workflows/context-candidate.yml","requests-regrade":".github/workflows/context-rescore.yml"}.get(study, ".github/workflows/context-study.yml")
+        workflow = {"candidate":".github/workflows/context-candidate.yml","requests-regrade":".github/workflows/context-rescore.yml",
+                    "adaptive":".github/workflows/adaptive-study.yml"}.get(study, ".github/workflows/context-study.yml")
         if source_id is not None or run["path"] != workflow:
             raise ValueError("Unexpected study archive source")
     identity = {"repo": REPO, "run_id": rid, "workflow": workflow, "head_sha": run["head_sha"], "attempt": 1}
@@ -179,10 +180,16 @@ def collect(run, root=ROOT / "artifacts", *, source_id=None, study=False):
         if study:
             allowed = {"candidate":{"candidate-prediction", "evaluation"}, "requests-regrade":{"evaluation"}}.get(
                 study, {"inference-evidence", "prediction", "evaluation"})
+        skipped_by_gate = False
+        if study == "adaptive" and not names:
+            jobs = json.loads((folder / "github-jobs.json").read_bytes())["jobs"]
+            skipped_by_gate = ({j["name"] for j in jobs} == {"inference","evaluation"}
+                               and all(j["conclusion"] == "skipped" and not j["runner_id"] for j in jobs))
         if (len(artifacts) != listing["total_count"] or len(names) != len(artifacts) or not names <= allowed
-                or run["conclusion"] == "success" and names != allowed):
+                or run["conclusion"] == "success" and names != allowed and not skipped_by_gate):
             raise ValueError("Unexpected or incomplete artifact inventory")
-        download("job-logs.zip", base + "/attempts/1/logs")
+        if not skipped_by_gate:
+            download("job-logs.zip", base + "/attempts/1/logs")
         for entry in artifacts:
             provenance = entry.get("workflow_run")
             if provenance and (provenance["id"] != rid or provenance["head_sha"] != run["head_sha"]):

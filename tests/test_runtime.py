@@ -7,6 +7,7 @@ from unittest.mock import patch
 from minisweagent.exceptions import Submitted
 
 from harness.budget import BudgetManager
+from harness.context import make_policy
 from harness.checkpoint import CheckpointManager, WorkspaceSnapshot
 from harness.execution import EnvironmentFailure, ToolTimeout
 from harness.runtime import RuntimeAgent, RuntimeOptions
@@ -75,6 +76,21 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(agent.outcome["reason"], "completed")
         self.assertEqual(self.cp.state["revision"], 1)
         self.assertEqual(self.trajectories[-1]["info"]["submission"], "model patch")
+
+    def test_adaptive_receipt_and_version_are_written_at_completed_boundary(self):
+        model = self.model()
+        backend = Backend()
+        backend.last_event = {"index":1, "test":{"state":"failed","scope":["x.py"],"invocation":"pytest x.py"},
+                              "pipeline":{"returncodes":[1]}}
+        policy = make_policy("verified-evidence")
+        agent = self.agent(model, backend, context=policy)
+        with patch.object(model, "_post", side_effect=[reply("pytest x.py"),reply("fixture-submit")]):
+            self.assertEqual(agent.run("repair x.py")["exit_status"], "Submitted")
+        history = self.trajectories[-1]["messages"]
+        index = next(i for i,m in enumerate(history) if m["role"]=="tool")
+        self.assertEqual(history[index]["extra"]["workspace_patch_sha256"],self.snap.stamp["patch_sha256"])
+        self.assertEqual(history[index]["extra"]["local_evidence"]["state"],"failed")
+        self.assertIn("local pytest failed; scope=x.py",policy.select(history[:index+1])[-1]["content"])
 
     def test_model_error_keeps_reservation_and_workspace(self):
         model = self.model(manager=BudgetManager())
