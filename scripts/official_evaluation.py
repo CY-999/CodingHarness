@@ -1,7 +1,10 @@
 """Run the stock SWE-bench CLI without external container network access."""
 
+import io
 import os
+from pathlib import Path
 import runpy
+import tarfile
 from unittest.mock import patch
 
 from docker.models.containers import ContainerCollection
@@ -25,8 +28,28 @@ def main():
             config = collection.client.networks.get(network).attrs
             if not config["Internal"] or config["Options"].get("com.docker.network.bridge.gateway_mode_ipv4") != "isolated":
                 raise ValueError("Evaluation service bridge must be isolated")
-        return create_container(collection, image, **options, network_mode=network,
-                                privileged=False, security_opt=["no-new-privileges"])
+        wheelhouse = os.environ.get("EVAL_WHEELHOUSE")
+        if wheelhouse:
+            if os.environ["INSTANCE"] != "pytest-dev__pytest-5103" or network != "none":
+                raise ValueError("Unexpected offline wheelhouse configuration")
+            options["environment"] = {"PIP_NO_INDEX": "1", "PIP_FIND_LINKS": "/tmp/codingharness-wheels"}
+        container = create_container(collection, image, **options, network_mode=network,
+                                     privileged=False, security_opt=["no-new-privileges"])
+        if wheelhouse:
+            try:
+                body = io.BytesIO()
+                with tarfile.open(fileobj=body, mode="w") as archive:
+                    archive.add(wheelhouse, arcname="codingharness-wheels", recursive=False)
+                    for path in sorted(Path(wheelhouse).iterdir()):
+                        if path.suffix != ".whl" or path.is_symlink() or not path.is_file():
+                            raise ValueError("Expected only pinned wheel files")
+                        archive.add(path, arcname="codingharness-wheels/" + path.name)
+                if not container.put_archive("/tmp", body.getvalue()):
+                    raise RuntimeError("Could not copy the offline build dependencies")
+            except Exception:
+                container.remove(force=True)
+                raise
+        return container
 
     with patch.object(ContainerCollection, "create", create_offline):
         runpy.run_module("swebench.harness.run_evaluation", run_name="__main__")

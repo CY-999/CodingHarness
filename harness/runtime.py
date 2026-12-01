@@ -69,6 +69,10 @@ class ActionJournal:
         return result
 
     def finish(self, action_id, feedback):
+        observed = getattr(self.backend, "last_event", None)
+        if observed:
+            feedback = {**feedback, "execution_index": observed["index"],
+                        "test": observed.get("test"), "pipeline": observed.get("pipeline")}
         if self.checkpoint:
             self.checkpoint.finish_action(action_id, feedback)
         self.emit("action_finished", action_id=action_id, **feedback)
@@ -125,9 +129,14 @@ class RuntimeAgent(DefaultAgent):
     def _finalize(self, raw, submission):
         self.outcome = {"reason": termination(raw), "upstream_status": raw}
         if self.checkpoint:
-            self.checkpoint.finalize(raw, capture=self.capture, submitted_patch=submission,
-                                     evidence=[m["tool_call_id"] for m in self.messages
-                                               if m.get("role") == "tool" and "tool_call_id" in m])
+            # Upstream appends observations after a whole batch. A later timeout or
+            # submission can leave earlier completed actions only in the journal.
+            actions = self.checkpoint.state["actions"]
+            evidence = [{"action_id": action_id, "status": receipt["status"],
+                         "tool_call_id": receipt["action"].get("tool_call_id"),
+                         "execution_index": receipt.get("feedback", {}).get("execution_index")}
+                        for action_id, receipt in actions.items()]
+            self.checkpoint.finalize(raw, capture=self.capture, submitted_patch=submission, evidence=evidence)
         self.emit("task_finished", **self.outcome)
 
     def run_from_checkpoint(self, task, **kwargs):
@@ -136,7 +145,9 @@ class RuntimeAgent(DefaultAgent):
             raise ValueError("Missing restored checkpoint")
         state = self.checkpoint.state
         prior = state["runtime"]
-        if (not state.get("sealed_workspace") or state["budget"] != self.model.budget_snapshot()
+        live_id = getattr(self.env.backend, "container_id", None)
+        if (live_id != state["identity"]["workspace_id"]
+                or not state.get("sealed_workspace") or state["budget"] != self.model.budget_snapshot()
                 or state["sealed_workspace"] != self.capture().stamp
                 or prior["backend_type"] != type(self.env.backend).__qualname__
                 or prior["context_type"] != type(self.model.policy).__qualname__

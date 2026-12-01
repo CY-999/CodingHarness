@@ -3,12 +3,13 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from harness import git_capture
-from harness.checkpoint import CheckpointError, CheckpointManager, WorkspaceSnapshot
+from harness.checkpoint import CheckpointError, CheckpointManager, WorkspaceSnapshot, export_candidate
 
 
 class CheckpointProtocol(unittest.TestCase):
@@ -68,6 +69,11 @@ class CheckpointProtocol(unittest.TestCase):
         self.assertEqual(m.state["pending_action"], "turn2/tool1")
         self.assertIsNone(m.state["submission"])
         self.assertEqual(m.state["candidate"]["evidence"], ["partial turn"])
+        incomplete = self.path.parent / "pending.jsonl"
+        self.assertFalse(export_candidate(self.path, incomplete, if_available=True))
+        with self.assertRaises(CheckpointError):
+            m.export_candidate(incomplete)
+        self.assertFalse(incomplete.exists())
         with self.assertRaises(CheckpointError):
             self.restore()
 
@@ -82,6 +88,26 @@ class CheckpointProtocol(unittest.TestCase):
         self.assertEqual(state["termination"]["capture_error"], "TimeoutError")
         with self.assertRaises(CheckpointError):
             self.manager.export_candidate(self.path.parent / "stale.jsonl")
+        self.assertFalse(export_candidate(self.path, self.path.parent / "stale.jsonl", if_available=True))
+
+    def test_archived_candidate_cli_optional_and_no_overwrite(self):
+        output = self.path.parent / "candidate" / "prediction.jsonl"
+        cli = [sys.executable, "-m", "harness.checkpoint", str(self.path), str(output), "--if-available"]
+        self.assertIn(b"No eligible candidate", subprocess.check_output(cli))
+        self.assertFalse(output.exists())
+        self.manager.finalize("budget_limit", capture=lambda: self.work)
+        prior = self.path.read_bytes()
+        self.assertIn(b"Candidate exported", subprocess.check_output(cli))
+        self.assertEqual(json.loads(output.read_bytes()), {"model_name_or_path": "runtime-candidate",
+                         "instance_id": "fixture", "model_patch": self.work.patch})
+        self.assertEqual(self.path.read_bytes(), prior)
+        output.write_bytes(b"existing prediction\n")
+        self.assertNotEqual(subprocess.run(cli, capture_output=True).returncode, 0)
+        self.assertEqual(output.read_bytes(), b"existing prediction\n")
+        output.unlink()
+        self.path.write_bytes(b"truncated")
+        self.assertNotEqual(subprocess.run(cli, capture_output=True).returncode, 0)
+        self.assertFalse(output.exists())
 
     def test_sensitive_candidate_is_suppressed(self):
         self.manager.finalize("stopped", capture=lambda: WorkspaceSnapshot("a"*40, "b"*64, "secret-value"))

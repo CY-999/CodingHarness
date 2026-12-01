@@ -12,6 +12,12 @@ on:
         description: Existing prediction run ID for evaluation only (leave blank for inference)
         type: string
         required: false
+      grading_input:
+        description: For a scoring-only run, choose the archived prediction to grade
+        type: choice
+        options:
+          - prediction
+          - candidate-prediction
       instance:
         description: Preregistered instance
         required: true
@@ -35,7 +41,7 @@ env:
   LITELLM_LOCAL_MODEL_COST_MAP: 'True'
 jobs:
   inference:
-    if: github.run_attempt == 1 && !inputs.prediction_run
+    if: github.run_attempt == 1 && !inputs.prediction_run && inputs.grading_input != 'candidate-prediction'
     runs-on: ubuntu-24.04
     timeout-minutes: 16
     steps:
@@ -93,6 +99,15 @@ jobs:
           name: prediction
           path: prediction/prediction.jsonl
           retention-days: 1
+      - name: Preserve an available terminal runtime candidate independently
+        if: always() && inputs.profile == 'reliable' && hashFiles('inference-evidence/checkpoint.json') != ''
+        run: python -m harness.checkpoint inference-evidence/checkpoint.json candidate-prediction/prediction.jsonl --if-available
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && hashFiles('candidate-prediction/prediction.jsonl') != ''
+        with:
+          name: candidate-prediction
+          path: candidate-prediction/prediction.jsonl
+          retention-days: 1
   evaluation:
     needs: inference
     if: always() && !cancelled() && (needs.inference.result == 'success' || (inputs.prediction_run && needs.inference.result == 'skipped'))
@@ -110,7 +125,7 @@ jobs:
           python-version: '3.11.9'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: prediction
+          name: ${{ inputs.grading_input || 'prediction' }}
           run-id: ${{ inputs.prediction_run || github.run_id }}
           github-token: ${{ github.token }}
           path: prediction

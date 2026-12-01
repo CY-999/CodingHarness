@@ -120,6 +120,14 @@ phase pull_and_unpack
 docker tag "$IMAGE@$digest" "$IMAGE:latest"
 docker image inspect --format 'platform={{.Os}}/{{.Architecture}} size_bytes={{.Size}} id={{.Id}}' "$IMAGE:latest"
 sample
+if [[ "$INSTANCE" == pytest-dev__pytest-5103 ]]; then
+  phase offline_build_dependencies
+  export EVAL_WHEELHOUSE="$RUNNER_TEMP/pytest-build-wheels"
+  mkdir "$EVAL_WHEELHOUSE"
+  python -m pip download --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes \
+    --dest "$EVAL_WHEELHOUSE" -r requirements/pytest-build.txt
+  (cd "$EVAL_WHEELHOUSE" && sha256sum -- *.whl) > evidence/build-wheel-sha256.txt
+fi
 if [[ "$INSTANCE" == psf__requests-863 ]]; then
   phase http_test_service
   EVAL_HTTP_NETWORK="http-test-$run_id"

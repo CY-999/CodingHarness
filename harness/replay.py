@@ -85,12 +85,18 @@ def replay(folder: Path, *, policy: ContextPolicy | None = None, manager: Budget
     status = read_json(evidence / "status.json")
     messages = trajectory["messages"]
     _check(trajectory["trajectory_format"] == "mini-swe-agent-1.1", "unsupported schema")
-    _check(bool(messages) and messages[-1]["role"] == "exit", "missing terminal message")
+    _check(bool(messages) and messages[-1]["role"] == "exit"
+           and all(m["role"] != "exit" for m in messages[:-1]), "invalid terminal message")
     exit_status = messages[-1]["extra"]["exit_status"]
     _check(exit_status == status["exit_status"] == trajectory["info"]["exit_status"], "exit status")
-    ledger = read_rows(evidence / "model_calls.jsonl")
-    tools = read_rows(evidence / "tools.jsonl")
-    _check(len(ledger) == 2 * status["model_calls"], "unsettled or missing requests")
+    synthetic = status.get("experiment") == "deterministic_fault_injection"
+    ledger_name = "synthetic_calls.jsonl" if synthetic else "model_calls.jsonl"
+    ledger = read_rows(evidence / ledger_name)
+    count = status["synthetic_responses"] if synthetic else status["model_calls"]
+    _check(not synthetic or status["model_calls"] == 0, "synthetic run with billed requests")
+    tool_file = evidence / "tools.jsonl"
+    tools = read_rows(tool_file) if tool_file.exists() or status["tool_calls"] else []
+    _check(sum(e["event"] == "reserved" for e in ledger) == count, "missing requests")
     _check(len(tools) == status["tool_calls"], "tool count")
     tool_schema = bash_schema()
     steps, history, pending = [], [], {}
@@ -102,6 +108,8 @@ def replay(folder: Path, *, policy: ContextPolicy | None = None, manager: Budget
     first_stop = None
     unmetered_from = None
     blocked = None
+    unmatched_attempt = None
+    tool_stop = None
 
     def emit(kind, **fields):
         events[kind] += 1
@@ -115,7 +123,7 @@ def replay(folder: Path, *, policy: ContextPolicy | None = None, manager: Budget
         original = payload_for(reserved, sent, tool_schema)
         original_wire = compact(original)
         byte_upper = len(original_wire) + 2048 + 64 * len(sent)
-        if settled:
+        if "wire_sha256" in reserved:
             _check(sha256(original_wire) == reserved["wire_sha256"], f"call {n} wire digest")
             _check(byte_upper == reserved["prompt_upper_tokens"], f"call {n} original guard")
             sizes = Counter()
@@ -144,10 +152,13 @@ def replay(folder: Path, *, policy: ContextPolicy | None = None, manager: Budget
                "guard": quote.prompt_upper, "guard_method": quote.method, "output_reserve": output_reserve,
                "original_context_block": byte_upper + output_reserve > 131072,
                "policy_block": quote.blocked_reason, "cumulative_usage_known_before": unmetered_from in (None, n),
-               "recorded_actual": actual,
-               "selected_actual": actual if matched else None, "proxy_full_wire": tokenizer.count(modified),
+               "recorded_actual": None if synthetic else actual,
+               "selected_actual": actual if matched and not synthetic else None,
+               "proxy_full_wire": tokenizer.count(modified),
                "proxy_by_role": dict(counts), "message_bytes_by_role": reserved.get("prompt_message_bytes_by_role"),
                "tool_schema_bytes": len(compact([tool_schema]))}
+        if synthetic:
+            row["synthetic_prompt_tokens"] = actual
         emit("request_check", **row)
         if first_stop is None:
             if quote.blocked_reason:
@@ -159,16 +170,44 @@ def replay(folder: Path, *, policy: ContextPolicy | None = None, manager: Budget
     for message in messages:
         role, extra = message["role"], message.get("extra", {})
         if role == "exit":
-            _check(not pending, "pending tool feedback")
-            if exit_status == "ContextLimit":
-                _check(bool(steps), "missing prior request parameters for unsent reconstruction")
-                # The frozen configuration has constant tools, generation parameters and output reservation.
-                blocked = describe({k: v for k, v in ledger[-2].items() if k != "prompt_message_bytes_by_role"})
-                _check(blocked["original_context_block"], "recorded context stop not reproduced")
+            if tool_stop:
+                _check(tool_stop == exit_status, "tool interruption disagrees with terminal event")
+                for record in pending.values():
+                    emit("observation_not_rendered", index=record["index"], reason=tool_stop)
+            else:
+                _check(not pending, "pending tool feedback")
+            tail = ledger[2*len(steps):]
+            if tail:
+                _check(exit_status not in {"Submitted", "CallLimit", "ContextLimit", "BudgetLimit", "TokenLimit"}
+                       and 1 <= len(tail) <= 2 and tail[0]["event"] == "reserved"
+                       and all(e["call"] == len(steps)+1 for e in tail), "unexpected ledger tail")
+                reserve = tail[0]
+                last = tail[-1]
+                _check(last["event"] in {"reserved", "unknown_charge", "reserve_breach", "settled"},
+                       "unrecognized ledger ending")
+                # The model may fail after billing but before an assistant action reaches history.
+                check = describe(reserve, last if last["event"] == "settled" else None)
+                usage = read_usage(last) if last["event"] in {"settled", "reserve_breach"} else None
+                if last["event"] == "reserve_breach":
+                    _check(usage["prompt_tokens"] > reserve["prompt_upper_tokens"]
+                           or usage["completion_tokens"] > reserve["max_tokens"], "unsubstantiated reserve breach")
+                unmatched_attempt = {"request": check, "ledger_status": last["event"],
+                                     "usage": usage, "reserve_cny": reserve["reserve_cny"],
+                                     "retained_peak_cny": last.get("retained_cny", last.get("cost_upper_cny",
+                                                                                          reserve["reserve_cny"]))}
+                emit("request_without_model_action", **unmatched_attempt)
+            elif exit_status in {"ContextLimit", "TokenLimit", "BudgetLimit"}:
+                model_config = trajectory["info"].get("config", {}).get("model", {})
+                params = ({k: ledger[0][k] for k in ("requested_model", "parameters", "max_tokens")} if ledger else
+                          {"requested_model": model_config["model_name"], "parameters": model_config["model_kwargs"],
+                           "max_tokens": model_config["max_tokens"]})
+                blocked = describe(params)
+                if exit_status == "ContextLimit" and "runtime_options" not in status:
+                    _check(blocked["original_context_block"], "frozen context stop not reproduced")
             emit("terminal", status=exit_status)
             continue
         if "response" in extra:
-            _check(not pending, "missing feedback before next model decision")
+            _check(not pending and not tool_stop, "missing feedback or interrupted tool before next model decision")
             call = len(steps) + 1
             pair = ledger[2*(call-1):2*call]
             _check(len(pair) == 2, "missing ledger pair")
@@ -188,6 +227,9 @@ def replay(folder: Path, *, policy: ContextPolicy | None = None, manager: Budget
             steps.append(describe(reserve, settle))
             emit("model_response", call=call, message=message, usage=settle["usage"])
             for action in extra.get("actions", []):
+                if tool_stop:
+                    emit("action_not_executed", call=call, action=action, reason=tool_stop)
+                    continue
                 _check(tool_index < len(tools), "missing tool record")
                 tool_record = tools[tool_index]
                 tool_index += 1
@@ -197,7 +239,11 @@ def replay(folder: Path, *, policy: ContextPolicy | None = None, manager: Budget
                 _check(tool_id not in pending, "duplicate pending action")
                 emit("action", call=call, index=tool_index, action=action)
                 emit("execution_record", call=call, index=tool_index, result=tool_record)
-                if not tool_record.get("submitted"):
+                tool_stop = {"submitted": "Submitted", "tool_timeout": "ToolTimeout",
+                             "environment_failure": "EnvironmentFailure"}.get(tool_record.get("status"))
+                if tool_record.get("submitted"):
+                    tool_stop = "Submitted"
+                if not tool_stop:
                     pending[tool_id] = tool_record
         elif role == "tool":
             record = pending.pop(message["tool_call_id"], None)
@@ -212,8 +258,10 @@ def replay(folder: Path, *, policy: ContextPolicy | None = None, manager: Budget
             _check(role in {"system", "user"}, "unrecognized message")
             emit("message", message=message)
         history.append(message)
-    _check(tool_index == len(tools) and 2 * len(steps) == len(ledger), "orphaned evidence")
+    _check(tool_index == len(tools), "orphaned tool evidence")
     return {"instance_id": status["instance_id"], "archive": folder.name, "exit_status": exit_status,
+            "evidence_class": "deterministic_fixture" if synthetic else "provider",
+            "request_without_model_action": unmatched_attempt,
             "events": dict(events), "first_policy_stop": first_stop, "blocked_request": blocked,
             "unknown_cumulative_usage_from_call": unmetered_from,
             "steps": steps, "rendered_observations": observation_sizes,
@@ -240,9 +288,9 @@ def main():
         cli.error("Duplicate archive")
     vocab = ProxyTokenizer()
     runs = [replay(folder, tokenizer=vocab) for folder in args.folders]
-    rows = [r for run in runs for r in run["steps"]]
+    rows = [r for run in runs if run["evidence_class"] == "provider" for r in run["steps"]]
     result = {"schema_version": 1, "mode": "fixed-history causal replay", "runs": runs,
-              "errors": {key: metrics(rows, key) for key in ("original_upper", "guard", "proxy_full_wire")}}
+              "errors": {key: metrics(rows, key) for key in ("original_upper", "guard", "proxy_full_wire")} if rows else {}}
     args.out.parent.mkdir(exist_ok=True, parents=True)
     with args.out.open("x", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, separators=(",", ":"))

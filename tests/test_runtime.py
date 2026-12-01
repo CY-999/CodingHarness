@@ -15,6 +15,7 @@ from scripts.deepseek_model import DeepSeekModel, ProviderError
 
 class Backend:
     """Records fixture messages in memory. No host process execution."""
+    container_id = "docker-fixture"
     def __init__(self, fault=None):
         self.fault, self.tool_calls = fault, 0
 
@@ -87,6 +88,52 @@ class RuntimeTests(unittest.TestCase):
         self.assertIsNone(state["submission"])
         self.assertRaises(ProviderError, self.model, resume=state["budget"])
 
+    def test_budget_stops_before_transport_and_separates_candidate(self):
+        limits = [("ContextLimit", BudgetManager(context_limit=512), "0.99"),
+                  ("TokenLimit", BudgetManager(max_total_tokens=128), "0.99"),
+                  ("BudgetLimit", BudgetManager(), "0.0001")]
+        for name, guard, money in limits:
+            with self.subTest(reason=name):
+                model = self.model(manager=guard, budget_cny=money, ledger_path=self.path/(name+".jsonl"))
+                cp = CheckpointManager.create(self.path/(name+".json"), **self.identity)
+                agent = self.agent(model, Backend(), checkpoint=cp)
+                with patch.object(model, "_post") as post:
+                    result = agent.run("task")
+                    post.assert_not_called()
+                self.assertEqual(result["exit_status"], name)
+                self.assertFalse(result["submission"])
+                self.assertEqual(cp.state["termination"]["reason"], name)
+                self.assertEqual(cp.state["candidate"]["patch"], self.snap.patch)
+
+    def test_submission_mid_batch_preserves_prior_receipt(self):
+        two = reply("fixture-first")
+        call = reply("fixture-submit")["choices"][0]["message"]["tool_calls"][0]
+        two["choices"][0]["message"]["tool_calls"].append(dict(call, id="second"))
+        model = self.model()
+        with patch.object(model, "_post", return_value=two):
+            self.agent(model, Backend()).run("task")
+        state = self.cp.state
+        self.assertFalse(any(m["role"] == "tool" for m in state["messages"]))
+        self.assertEqual([e["tool_call_id"] for e in state["candidate"]["evidence"]], ["test-call", "second"])
+
+    def test_paid_ledger_rejects_reset_token_counters_and_preserves_measured_overrun(self):
+        model = self.model(manager=BudgetManager())
+        with patch.object(model, "_post", return_value=reply("fixture")):
+            model.complete([{"role": "user", "content": "offline"}], max_tokens=32)
+        stale = model.budget_snapshot()
+        stale["manager"] = BudgetManager().snapshot()
+        self.assertRaises(ProviderError, self.model, resume=stale, manager=BudgetManager())
+        response = reply("fixture")
+        response["usage"].update(prompt_tokens=50000, prompt_cache_miss_tokens=49997, total_tokens=50004)
+        with patch.object(model, "_post", return_value=response) as post, self.assertRaises(ProviderError):
+            model.complete([{"role": "user", "content": "offline"}], max_tokens=32)
+        self.assertEqual(post.call_count, 1)
+        event = json.loads(model.path.read_bytes().splitlines()[-1])
+        self.assertTrue(model.blocked)
+        self.assertEqual(event["event"], "reserve_breach")
+        self.assertEqual(event["usage"]["prompt_tokens"], 50000)
+        self.assertEqual(event["retained_cny"], event["measured_peak_cny"])
+
     def test_tool_error_is_not_retried_and_terminal_snapshot_survives(self):
         for fault, reason in [(EnvironmentFailure(), "environment_failure"), (ToolTimeout(), "tool_timeout")]:
             with self.subTest(reason=reason):
@@ -118,6 +165,10 @@ class RuntimeTests(unittest.TestCase):
         fresh = self.model(manager=BudgetManager.restore(state["manager"]), resume=state)
         backend = Backend()
         agent = self.agent(fresh, backend, checkpoint=restored)
+        backend.container_id = "different-live-workspace"
+        with self.assertRaises(ValueError):
+            agent.run_from_checkpoint("task")
+        backend.container_id = "docker-fixture"
         with patch.object(fresh, "_post", return_value=reply("fixture-submit")) as post:
             self.assertEqual(agent.run_from_checkpoint("task")["submission"], "model patch")
             self.assertEqual(post.call_count, 1)

@@ -1,0 +1,147 @@
+"""Dispatch, watch, or archive the private no-secret runtime fault-injection workflow."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from harness.checkpoint import _atomic, _locked
+
+REPO = "CY-999/CodingHarness"
+WORKFLOW = ".github/workflows/runtime-check.yml"
+NAMES = {"runtime-evidence", "official-evidence", "candidate-prediction"}
+
+
+def api(path, **kwargs):
+    return subprocess.run(["gh", "api", f"repos/{REPO}/{path}"], check=True,
+                          timeout=180, stdin=subprocess.DEVNULL, **kwargs)
+
+
+def lookup(run_id):
+    run = json.loads(api(f"actions/runs/{run_id}", stdout=subprocess.PIPE).stdout)
+    if (str(run["id"]) != run_id or run["repository"]["full_name"] != REPO or not run["repository"]["private"]
+            or run["head_repository"]["full_name"] != REPO or run["path"] != WORKFLOW
+            or run["event"] != "workflow_dispatch" or run["head_branch"] != "main" or run["run_attempt"] != 1):
+        raise ValueError("Expected a first-attempt manual runtime check on private main")
+    return run
+
+
+def digest(path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def collect(run, root=ROOT / "artifacts"):
+    rid = run["id"]
+    if run["status"] != "completed":
+        raise ValueError("Wait for the run to complete, including failed jobs")
+    base = f"actions/runs/{rid}"
+    folder = root / str(rid)
+    folder.mkdir(parents=True, exist_ok=True)
+    manifest = folder / "collection.json"
+    identity = {"repo": REPO, "run_id": rid, "workflow": WORKFLOW, "head_sha": run["head_sha"], "attempt": 1}
+    def save():
+        _atomic(manifest, (json.dumps(state, indent=2) + "\n").encode())
+
+    with _locked(manifest):
+        if manifest.exists():
+            state = json.loads(manifest.read_bytes())
+            if state["identity"] != identity or state["complete"]:
+                raise FileExistsError("Archive belongs to a different run or is already complete")
+        else:
+            if any(p.name != "collection.json.lock" for p in folder.iterdir()):
+                raise FileExistsError("Refusing an existing unowned archive directory")
+            state = {"identity": identity, "complete": False, "sha256": {}}
+            save()
+        checksums = state["sha256"]
+        unknown = {p.name for p in folder.iterdir()} - set(checksums) - {"collection.json", "collection.json.lock"}
+        if unknown:
+            raise ValueError("Unrecognized files in the partial run archive")
+
+        def download(name, path, *, data=None, expected=None):
+            target = folder / name
+            if target.exists():
+                actual = digest(target)
+                if actual != checksums.get(name) or expected and actual != expected:
+                    raise ValueError(f"Existing evidence mismatch: {name}")
+                return
+            # Put transient downloads outside the evidence directory; never publish partial bytes.
+            with tempfile.TemporaryDirectory(dir=root, prefix=".runtime-download-") as temporary:
+                tmp = Path(temporary) / name
+                if data is None:
+                    with tmp.open("xb") as stream:
+                        api(path, stdout=stream)
+                else:
+                    tmp.write_bytes(data)
+                if name.endswith(".zip"):
+                    with zipfile.ZipFile(tmp) as source:
+                        if source.testzip() is not None:
+                            raise ValueError(f"Invalid artifact ZIP: {name}")
+                else:
+                    json.loads(tmp.read_bytes())
+                actual = digest(tmp)
+                if expected and actual != expected:
+                    raise ValueError(f"GitHub artifact digest mismatch: {name}")
+                checksums[name] = actual
+                save()
+                os.link(tmp, target)  # Create-only; interrupted downloads can be retried.
+
+        download("github-run.json", None, data=json.dumps(run, indent=2).encode())
+        download("github-jobs.json", base + "/attempts/1/jobs?per_page=100")
+        download("github-artifacts.json", base + "/artifacts?per_page=100")
+        listing = json.loads((folder / "github-artifacts.json").read_bytes())
+        artifacts = listing["artifacts"]
+        names = {a["name"] for a in artifacts}
+        if (len(artifacts) != listing["total_count"] or len(names) != len(artifacts) or not names <= NAMES
+                or run["conclusion"] == "success" and names != NAMES):
+            raise ValueError("Unexpected or incomplete artifact inventory")
+        download("job-logs.zip", base + "/attempts/1/logs")
+        for entry in artifacts:
+            provenance = entry.get("workflow_run")
+            if provenance and (provenance["id"] != rid or provenance["head_sha"] != run["head_sha"]):
+                raise ValueError("Artifact provenance mismatch")
+            expected = entry.get("digest")
+            if expected and not re.fullmatch("sha256:[0-9a-f]{64}", expected):
+                raise ValueError("Unexpected artifact digest format")
+            download(entry["name"] + ".zip", f"actions/artifacts/{int(entry['id'])}/zip",
+                     expected=expected.split(":")[1] if expected else None)
+        state["complete"] = True
+        save()
+    print(folder)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    commands = p.add_subparsers(dest="command", required=True)
+    commands.add_parser("dispatch", help="Start one new no-secret integration run on private main")
+    for command in ("watch", "collect"):
+        commands.add_parser(command).add_argument("run_id", type=int)
+    args = p.parse_args()
+    if args.command == "dispatch":
+        metadata = json.loads(subprocess.check_output(["gh", "repo", "view", REPO, "--json", "isPrivate,defaultBranchRef"]))
+        if not metadata["isPrivate"] or metadata["defaultBranchRef"]["name"] != "main":
+            raise ValueError("Private main unavailable")
+        ref = json.loads(api("git/ref/heads/main", stdout=subprocess.PIPE).stdout)
+        local_sha = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
+        spec = subprocess.check_output(["git", "-C", str(ROOT), "show", f"HEAD:{WORKFLOW}"]).lower()
+        if (ref["object"]["sha"] != local_sha or b"secrets" in spec or b"--runtime --fixture" not in spec):
+            raise ValueError("Dispatch requires synchronized, reviewed main and the no-secret fixture workflow")
+        subprocess.run(["gh", "workflow", "run", Path(WORKFLOW).name, "--repo", REPO, "--ref", "main"], check=True)
+        return
+    run = lookup(str(args.run_id))
+    if args.command == "watch":
+        subprocess.run(["gh", "run", "watch", str(args.run_id), "--repo", REPO, "--interval", "30", "--exit-status"],
+                       check=True)
+    else:
+        collect(run)
+
+
+if __name__ == "__main__":
+    main()

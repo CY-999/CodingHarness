@@ -95,7 +95,7 @@ def _locked(path: Path):
                 fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
 
-def _atomic(path: Path, data: bytes):
+def _atomic(path: Path, data: bytes, *, replace: bool = True):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix="." + path.name,
                                      delete=False) as temporary:
@@ -109,7 +109,12 @@ def _atomic(path: Path, data: bytes):
             temp.unlink(missing_ok=True)
             raise
     try:
-        os.replace(temp, path)
+        if replace:
+            os.replace(temp, path)
+        else:
+            # Publish a fully written file, with an OS-level no-clobber guarantee.
+            # An unrelated writer need not know about the checkpoint lock.
+            os.link(temp, path)
         if os.name == "posix":
             directory = os.open(path.parent, os.O_RDONLY)
             try:
@@ -269,16 +274,45 @@ class CheckpointManager:
         self._write(s)
 
     def export_candidate(self, path: Path):
-        """Explicit, separate official input; refuse to overwrite any prediction."""
-        s = self._state
-        entry = s["candidate"]
-        if not s["termination"] or s["termination"]["capture"] != "current" or not entry or not entry["patch"]:
-            raise CheckpointError("No nonempty terminal candidate available")
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with _locked(path):
-            if path.exists():
-                raise CheckpointError("Output already exists")
-            _atomic(path, _json({"instance_id": s["identity"]["instance_id"],
-                                 "model_name_or_path": "runtime-candidate",
-                                 "model_patch": entry["patch"]}) + b"\n")
+        export_candidate(self.path, path)
+
+
+def export_candidate(checkpoint: Path, output: Path, *, if_available: bool = False) -> bool:
+    """Export only a verified, nonempty terminal diff with no in-flight action."""
+    s = CheckpointManager.inspect(Path(checkpoint))
+    output = Path(output)
+    if os.path.lexists(output):
+        raise CheckpointError("Output already exists")
+    entry = s["candidate"]
+    if (s["pending_action"] is not None or not s["termination"]
+            or s["termination"]["capture"] != "current" or not entry or not entry["patch"]):
+        if if_available:
+            return False
+        raise CheckpointError("No eligible terminal candidate (absent, stale, empty or pending action)")
+    digest = _sha(entry["patch"].encode("utf-8"))
+    if (entry["source"] != "runtime_worktree" or entry["reason"] != s["termination"]["reason"]
+            or entry["sha256"] != digest or entry["workspace_stamp"]["patch_sha256"] != digest):
+        raise CheckpointError("Candidate provenance or digest mismatch")
+    record = {"instance_id": s["identity"]["instance_id"],
+              "model_name_or_path": "runtime-candidate", "model_patch": entry["patch"]}
+    try:
+        _atomic(output, _json(record) + b"\n", replace=False)
+    except FileExistsError as exc:
+        raise CheckpointError("Output already exists") from exc
+    return True
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Export a verified runtime candidate for separate official scoring.")
+    parser.add_argument("checkpoint", type=Path)
+    parser.add_argument("candidate_jsonl", type=Path)
+    parser.add_argument("--if-available", action="store_true",
+                        help="Succeed without output if this checkpoint has no eligible candidate.")
+    args = parser.parse_args()
+    try:
+        exported = export_candidate(args.checkpoint, args.candidate_jsonl, if_available=args.if_available)
+    except (CheckpointError, OSError, KeyError, TypeError, ValueError) as error:
+        parser.exit(1, f"Candidate export failed ({type(error).__name__})\n")
+    print("Candidate exported" if exported else "No eligible candidate")

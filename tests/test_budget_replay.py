@@ -91,6 +91,73 @@ def fixture(folder):
 
 
 class ReplayTests(unittest.TestCase):
+    def test_partial_tool_batch_and_unrendered_outputs(self):
+        for state, reason in (("submitted", "Submitted"), ("tool_timeout", "ToolTimeout"),
+                              ("environment_failure", "EnvironmentFailure")):
+            with self.subTest(reason=reason), TemporaryDirectory() as root:
+                folder = Path(root)
+                d = fixture(folder)
+                trace = json.loads((d/"trajectory.json").read_text(encoding="utf-8"))
+                status = json.loads((d/"status.json").read_text(encoding="utf-8"))
+                assistant = trace["messages"][1]
+                calls = assistant["tool_calls"]
+                for i in range(2):
+                    item = copy.deepcopy(calls[0])
+                    item["id"] = f"other-{i}"
+                    calls.append(item)
+                    assistant["extra"]["actions"].append({"tool_call_id": item["id"], "command": "opaque command"})
+                assistant["extra"]["response"]["choices"][0]["message"]["tool_calls"] = calls
+                trace["messages"].pop(2)  # Upstream batches feedback only after the entire list executes.
+                trace["messages"][-1]["extra"]["exit_status"] = reason
+                trace["info"]["exit_status"] = status["exit_status"] = reason
+                status["tool_calls"] = 2
+                tools = [{"index": 1, "command": "opaque command", "returncode": 0, "status": "completed"},
+                         {"index": 2, "command": "opaque command", "returncode": None, "status": state}]
+                (d/"tools.jsonl").write_text("\n".join(map(json.dumps, tools)), encoding="utf-8")
+                (d/"trajectory.json").write_text(json.dumps(trace), encoding="utf-8")
+                (d/"status.json").write_text(json.dumps(status), encoding="utf-8")
+                result = replay(folder)
+                self.assertEqual(result["events"]["action_not_executed"], 1)
+                self.assertEqual(result["events"]["observation_not_rendered"], 1)
+                self.assertEqual(result["events"]["execution_record"], 2)
+
+    def test_uncertain_model_attempt_and_synthetic_class(self):
+        with TemporaryDirectory() as root:
+            folder = Path(root)
+            d = fixture(folder)
+            ledger = d/"model_calls.jsonl"
+            status = json.loads((d/"status.json").read_text(encoding="utf-8"))
+            status.update(experiment="deterministic_fault_injection", synthetic_responses=1, model_calls=0)
+            (d/"status.json").write_text(json.dumps(status), encoding="utf-8")
+            ledger.rename(d/"synthetic_calls.jsonl")
+            run = replay(folder)
+            self.assertEqual(run["evidence_class"], "deterministic_fixture")
+            self.assertIsNone(run["steps"][0]["recorded_actual"])
+            self.assertEqual(run["steps"][0]["synthetic_prompt_tokens"], 101)
+        for last_event in ("unknown_charge", "reserve_breach", "reserved"):
+            with self.subTest(event=last_event), TemporaryDirectory() as root:
+                folder = Path(root)
+                d = fixture(folder)
+                trace = json.loads((d/"trajectory.json").read_text(encoding="utf-8"))
+                trace["messages"] = [trace["messages"][0], {"role":"exit", "extra":{"exit_status":"ProviderError"}}]
+                trace["info"]["exit_status"] = "ProviderError"
+                status = {"exit_status":"ProviderError", "model_calls":1, "tool_calls":0, "instance_id":"fixture"}
+                (d/"trajectory.json").write_text(json.dumps(trace), encoding="utf-8")
+                (d/"status.json").write_text(json.dumps(status), encoding="utf-8")
+                (d/"tools.jsonl").unlink()
+                ll = d/"model_calls.jsonl"
+                reserve, settled = [json.loads(line) for line in ll.read_text(encoding="utf-8").splitlines()]
+                reserve["reserve_cny"] = "0.02"
+                ending = {"call":1, "event":last_event}
+                if last_event == "reserve_breach":
+                    settled["usage"].update(completion_tokens=33, total_tokens=134)
+                    ending.update(usage=settled["usage"], retained_cny="0.03")
+                ledger = [reserve] if last_event == "reserved" else [reserve, ending]
+                ll.write_text("\n".join(map(json.dumps,ledger)), encoding="utf-8")
+                tail = replay(folder)["request_without_model_action"]
+                self.assertEqual(tail["ledger_status"],last_event)
+                self.assertEqual(tail["usage"], settled["usage"] if last_event == "reserve_breach" else None)
+
     def test_order_offline_integrity_and_policy_separation(self):
         with TemporaryDirectory() as root:
             folder = Path(root)

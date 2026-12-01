@@ -108,6 +108,14 @@ class DeepSeekModel:
                 or not 0 <= state["calls"] <= self.max_calls
                 or (self.budget_manager.snapshot() if self.budget_manager else None) != state["manager"]):
             raise ProviderError("Budget state differs from settled ledger")
+        if self.budget_manager:
+            settled = [e["usage"] for e in events if e["event"] == "settled"]
+            current = self.budget_manager.snapshot()
+            if (len(settled) != current["settled_calls"]
+                    or sum(u["prompt_tokens"] for u in settled) != current["input_tokens"]
+                    or sum(u["completion_tokens"] for u in settled) != current["output_tokens"]
+                    or (settled and (current["anchor"] or {}).get("actual") != settled[-1]["prompt_tokens"])):
+                raise ProviderError("Token totals differ from paid ledger")
         self.cost_upper_cny, self.calls = total, state["calls"]
 
     def record(self, event, **fields):
@@ -196,19 +204,26 @@ class DeepSeekModel:
                     prompt_upper_tokens=prompt_upper, reserve_cny=str(reserve),
                     prompt_message_bytes_by_role=dict(role_bytes), wire_sha256=hashlib.sha256(wire).hexdigest(),
                     **({"context_prompt_upper": quote.prompt_upper} if quote is not None else {}))
+        verified_breach = False
         try:
             response = self._post(wire)
             usage = read_usage(response)
             returned = response["model"]
             if returned.lower() not in (MODEL, DOCUMENTED_VERSION.lower()):
                 raise ProviderError("Unexpected response model identity")
+            charge = peak_cost(usage["prompt_cache_hit_tokens"], usage["prompt_cache_miss_tokens"],
+                               usage["completion_tokens"])
+            if usage["prompt_tokens"] > prompt_upper or usage["completion_tokens"] > max_tokens:
+                # The server has already billed this response. Preserve measured usage,
+                # including a possible overrun of the preflight monetary reservation.
+                self.cost_upper_cny += max(reserve, charge) - reserve
+                self.record("reserve_breach", usage=usage, reserve_cny=str(reserve),
+                            measured_peak_cny=str(charge), retained_cny=str(max(reserve, charge)))
+                verified_breach = True
+                raise ProviderError("Verified provider usage exceeded full reservation")
             msg = response["choices"][0]["message"]
             if msg.get("reasoning_content") or (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"):
                 raise ProviderError("Unexpected reasoning output in non-thinking mode")
-            if usage["prompt_tokens"] > prompt_upper or usage["completion_tokens"] > max_tokens:
-                raise ProviderError("Usage exceeded the request estimate")
-            charge = peak_cost(usage["prompt_cache_hit_tokens"], usage["prompt_cache_miss_tokens"],
-                               usage["completion_tokens"])
             completed = time.time()
             tiers = {tariff(t) for t in (started, response["created"], completed)}
             tier = tiers.pop() if len(tiers) == 1 else "unknown"
@@ -219,6 +234,8 @@ class DeepSeekModel:
                         finish_reason=response["choices"][0]["finish_reason"], tariff=tier,
                         cost_upper_cny=str(charge), cost_estimate_cny=str(estimated) if estimated is not None else None)
         except Exception as exc:
+            if verified_breach:
+                raise
             # All POST attempts with incomplete evidence are charged at the reservation ceiling.
             self.record("unknown_charge", reserve_cny=str(reserve), error_type=type(exc).__name__,
                         detail=str(exc) if isinstance(exc, ProviderError) else "No complete verified response")
