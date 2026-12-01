@@ -24,6 +24,43 @@ def measured(scope, state):
 
 
 class AdaptiveTests(unittest.TestCase):
+    def test_readiness_only_appends_once_at_the_first_sealed_changed_patch(self):
+        ready, prior = make_policy("readiness-evidence"), make_policy("verified-evidence")
+        h = [{"role":"user","content":"Example task"}]
+        snapshots = []
+        for i,(cmd,stamp) in enumerate([("ls",EMPTY_PATCH),("edit",None),("read","d"*64),
+                                        ("inspect","d"*64),("edit again","e"*64)]):
+            h.extend(turn(i,cmd,"fixture",stamp=stamp))
+            view = wire_messages(ready.select(h))
+            if snapshots:
+                self.assertEqual(view[:len(snapshots[-1])],snapshots[-1])
+            snapshots.append(view)
+            old = wire_messages(prior.select(h))
+            changed = [j for j,(a,b) in enumerate(zip(view,old)) if a!=b]
+            self.assertEqual(changed,[] if i<2 else [6])
+            if i>=2:
+                self.assertEqual(view[6]["content"],old[6]["content"]
+                    +"\n[Readiness patch dddddddddddd; no repository pytest result has been linked to this patch by the runtime.]")
+        rebuilt = make_policy("readiness-evidence")
+        rebuilt.restore(ready.snapshot())
+        self.assertEqual(wire_messages(rebuilt.select(h)),snapshots[-1])
+
+    def test_readiness_suppresses_a_current_batch_receipt_and_ignores_earlier_baseline_test(self):
+        base, edit = EMPTY_PATCH, "a"*64
+        start = turn(0,"pytest x.py","passed",stamp=base,local=measured("x.py","passed"))
+        earlier_test = turn(1,"pytest x.py","failed",local=measured("x.py","failed"))
+        end = turn(2,"inspect","ok",stamp=edit)
+        batch = dict(earlier_test[0],tool_calls=earlier_test[0]["tool_calls"] + end[0]["tool_calls"])
+        for first_batch in ([batch,earlier_test[1],end[1]],
+                            turn(1,"pytest x.py","no observed count",stamp=edit,
+                                 local={"state":"unknown","invocation":"pytest x.py","exits":[0]})):
+            h = start + first_batch + turn(3,"later edit","ok",stamp="d"*64)
+            self.assertEqual(wire_messages(make_policy("readiness-evidence").select(h)),
+                             wire_messages(make_policy("verified-evidence").select(h)))
+        no_stamp = start + turn(1,"sed -i s/a/b/ x.py","changed")
+        self.assertNotIn("[Readiness",make_policy("readiness-evidence").select(no_stamp)[-1]["content"])
+        self.assertIn("[Readiness",make_policy("readiness-evidence").select(start + end)[-1]["content"])
+
     def test_prefix_and_salient_lines_survive_mutation_resume_and_branches(self):
         issue = [{"role":"user","content":"Unexpected WidgetError when converting ScalarIndex"}]
         output = "\n".join([f"noise item {i}" for i in range(200)]+[

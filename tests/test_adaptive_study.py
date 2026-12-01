@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from scripts import adaptive_study as study
+from scripts.freeze_adaptive import compare, freeze_choice
 
 
 def protocol():
@@ -15,6 +16,53 @@ def protocol():
 
 
 class AdaptiveStudy(unittest.TestCase):
+    def test_iteration_thresholds_and_uncertainty(self):
+        def arm(call,fee,status="unresolved",**extra):
+            return dict(model_calls=call,estimated_cny=fee,status=status,**extra)
+        a = [arm(10,".10"),arm(10,".10")]
+        self.assertEqual(compare(a,[arm(15,".2","resolved"),arm(15,".2")]),"promoted")
+        self.assertEqual(compare(a,[arm(9,".09"),arm(9,".09")]),"promoted")
+        self.assertEqual(compare(a,[arm(9,".09"),arm(10,".09")]),"retained")
+        self.assertEqual(compare(a,[arm(9,".09"),arm(9,".091")]),"retained")
+        for entry in (arm(0,None),arm(1,".01","unscored"),arm(1,".01",uncertain=True)):
+            self.assertEqual(compare(a,[arm(1,".01","resolved"),entry]),"inconclusive")
+
+    def test_successive_freeze_uses_registered_incumbent_and_pins_old_source(self):
+        sel=study.base.read(study.SELECTION)
+        if "discovery_implementation_sha256" not in sel:
+            # A historical checkout with the two-policy selection is also a supported fixture.
+            old=dict(sel["implementation_sha256"])
+            sel=dict(sel,discovery_revision=study.DISCOVERY_REVISION,discovery_implementation_sha256=old,
+                     implementation_sha256={**old,"harness/adaptive.py":"f"*64})
+        sel=dict(sel,frozen_policy=None)
+        p=protocol()
+        p.update(discovery_candidates=list(study.CANDIDATES),iteration={"policy":study.CHALLENGER,"instances":p["ablation"]})
+        rows=[]
+        for wave,instances,policy in (("train",p["train"],"verified-evidence"),("ablation",p["ablation"],"stable-evidence"),
+                                      ("iteration",p["ablation"],study.CHALLENGER)):
+            if wave=="iteration":
+                with self.assertRaisesRegex(ValueError,"Incomplete registered"):
+                    freeze_choice(sel,p,rows)
+                self.assertEqual(study.plan("iteration",rows,p,sel),[(i,study.CHALLENGER) for i in p["ablation"]])
+            for i in instances:
+                r=dict(state="finished",instance=i,policy=policy,wave=wave,run=len(rows)+1,model_calls=10,
+                       sha=study.DISCOVERY_REVISION,status="unresolved",estimated_cny=".05",held_cny=".05",held_minutes=4)
+                if wave=="ablation" and i=="b" or wave=="iteration":
+                    r["status"]="resolved"
+                if wave=="iteration":
+                    r.update(sha="iteration commit",implementation_sha256=dict(sel["implementation_sha256"]))
+                rows.append(r)
+        result=freeze_choice(sel,p,rows)
+        self.assertEqual((result["original_incumbent"],result["frozen_policy"]),("stable-evidence",study.CHALLENGER))
+        self.assertEqual(result["freeze_source_runs"],{"verified-evidence":[2,3],"stable-evidence":[7,8],study.CHALLENGER:[9,10]})
+        rows[-1]["uncertain"]=True
+        result=freeze_choice(sel,p,rows)
+        self.assertEqual((result["iteration_outcome"],result["frozen_policy"]),("inconclusive","stable-evidence"))
+        with self.assertRaisesRegex(ValueError,"different registered implementation"):
+            freeze_choice(sel,p,[*rows[:-1],dict(rows[-1],implementation_sha256={})])
+        with self.assertRaisesRegex(ValueError,"different revision"):
+            freeze_choice(sel,p,[dict(rows[0],sha="unrelated"),*rows[1:]])
+
     def test_parallel_holds_and_unique_tickets(self):
         rows = []
         for i in "ab":

@@ -10,6 +10,10 @@
     "pytest-dev__pytest-8906"
   ],
   "ablation": ["sphinx-doc__sphinx-8273", "sympy__sympy-13146"],
+  "iteration": {
+    "policy": "readiness-evidence",
+    "instances": ["sphinx-doc__sphinx-8273", "sympy__sympy-13146"]
+  },
   "validation_manifest": "experiments/adaptive-tasks.json",
   "discovery_candidates": ["stable-evidence", "verified-evidence"],
   "api_budget_cny": "6.00",

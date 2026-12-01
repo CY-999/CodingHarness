@@ -6,7 +6,7 @@ on:
       wave:
         description: Registered experiment group
         type: choice
-        options: [train, ablation, confirm, validation]
+        options: [train, ablation, confirm, iteration, validation]
       expected_sha:
         description: Reviewed main commit
         required: true
@@ -18,7 +18,7 @@ on:
       policy:
         description: Request-time context policy
         type: choice
-        options: [full, mask, stable-evidence, verified-evidence]
+        options: [full, mask, stable-evidence, verified-evidence, readiness-evidence]
       budget:
         description: Reserved CNY allocation for all calls
         required: true

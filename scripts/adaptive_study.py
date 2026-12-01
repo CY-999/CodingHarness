@@ -3,6 +3,7 @@ import argparse
 from decimal import Decimal
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -20,7 +21,10 @@ PROTOCOL = ROOT / "experiments/adaptive-protocol.json"
 SELECTION = ROOT / "experiments/adaptive-selection.json"
 HISTORY = ROOT / "artifacts/context-study/results.json"
 CANDIDATES = ("stable-evidence", "verified-evidence")
-WAVES = ("train", "ablation", "confirm", "validation")
+CHALLENGER = "readiness-evidence"
+DISCOVERY_REVISION = "12d3de2cae89be7a07e1b18a824f8fac30482ea1"
+DISCOVERY_DIGEST = "c2680d173b3c929fcbbb4a17cd94365f09333bda6fe57b71139f68e98a983fb0"
+WAVES = ("train", "ablation", "confirm", "iteration", "validation")
 SCORED = ("resolved", "unresolved", "empty_patch")
 API_CAP, RUNNER_CAP = Decimal("6"), 300
 TASK, MINUTES = base.TASK_BUDGET, base.MAX_MINUTES
@@ -41,11 +45,32 @@ def verify_implementation(selection, root):
             raise ValueError(f"Reviewed implementation differs: {name}")
 
 
+def validate_generation(protocol, selection, rows=()):
+    if "iteration" not in protocol and "discovery_revision" not in selection:
+        return
+    iteration = protocol.get("iteration",{})
+    original = selection.get("discovery_implementation_sha256",{})
+    digest = hashlib.sha256(json.dumps(original,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+    if (iteration.get("policy") != CHALLENGER or iteration.get("instances") != protocol["ablation"]
+            or selection.get("discovery_revision") != DISCOVERY_REVISION or digest != DISCOVERY_DIGEST):
+        raise ValueError("Unregistered iteration or altered discovery provenance")
+    current = selection.get("implementation_sha256",{})
+    if (selection.get("discovery_policy") != "verified-evidence" or set(current) != set(original)
+            or {k for k in current if current[k] != original[k]} != {"harness/adaptive.py"}):
+        raise ValueError("Iteration must preserve the original discovery choice and the shared runtime")
+    for r in rows:
+        if r["wave"] in ("train","ablation","confirm") and r["sha"] != DISCOVERY_REVISION:
+            raise ValueError("Original discovery evidence belongs to a different revision")
+        if r["wave"] in ("iteration","validation") and r.get("implementation_sha256") != current:
+            raise ValueError("Later evidence belongs to a different registered implementation")
+
+
 def ticket(wave, instance, policy):
     return "adp-" + hashlib.sha256(f"{wave}/{instance}/{policy}".encode()).hexdigest()[:16]
 
 
 def registered(protocol, selection, wave):
+    validate_generation(protocol,selection)
     train, ablation = protocol["train"], protocol["ablation"]
     if (len(train) != len(set(train)) or len(train) != 6 or len(set(ablation)) != 2
             or len(ablation) != 2 or not set(ablation) <= set(train)
@@ -60,12 +85,17 @@ def registered(protocol, selection, wave):
     if wave == "ablation":
         other, = set(CANDIDATES) - {policy}
         return [(i,other) for i in ablation]
+    if wave == "iteration":
+        if "iteration" not in protocol or selection.get("frozen_policy"):
+            raise ValueError("Iteration requires an active two-task registration before freeze")
+        return [(i,CHALLENGER) for i in ablation]
     if wave == "confirm":
         # Full list of allowed inputs for the credential-free runner gate.
         # The scheduler narrows this to a single triggered pair from completed training outcomes.
         return [(i,p) for i in train for p in ("full","mask",policy)]
     frozen = selection.get("frozen_policy")
-    if wave != "validation" or frozen not in CANDIDATES:
+    eligible = (*CANDIDATES, CHALLENGER) if "iteration" in protocol else CANDIDATES
+    if wave != "validation" or frozen not in eligible:
         raise ValueError("Validation requires a committed frozen policy")
     manifest = base.read(ROOT / "experiments/adaptive-tasks.json")
     validation = [r["instance_id"] for r in manifest["tasks"]]
@@ -157,6 +187,8 @@ def reviewed_revision(wave, selection):
     sha = subprocess.check_output([*git,"rev-parse","HEAD"],text=True).strip()
     if github("git/ref/heads/main")["object"]["sha"] != sha:
         raise ValueError("Local revision does not match private main")
+    if wave in ("train","ablation","confirm") and selection.get("discovery_revision",sha) != sha:
+        raise ValueError("Cannot dispatch original research cells from a later implementation")
     spec = yaml.safe_load(subprocess.check_output([*git,"show",f"HEAD:{WORKFLOW}"]))
     jobs = spec["jobs"]
     if (set(jobs) != set(base.JOB_LIMITS) or any(j["runs-on"] != "ubuntu-24.04" or j.get("strategy")
@@ -237,22 +269,35 @@ def refresh(row):
 
 
 def plan(wave, rows, protocol, selection):
+    validate_generation(protocol,selection,rows)
     previous = lambda group: {(r["instance"],r["policy"]) for r in rows if r["wave"]==group and r["state"]=="finished"}
-    if wave in ("ablation","confirm","validation") and not set(registered(protocol,selection,"train")) <= previous("train"):
+    if wave in ("ablation","confirm","iteration","validation") and not set(registered(protocol,selection,"train")) <= previous("train"):
         raise RuntimeError("Complete discovery before follow-up experiments")
-    if wave=="validation" and not set(registered(protocol,selection,"ablation")) <= previous("ablation"):
-        raise RuntimeError("Complete ablations before independent validation")
+    if wave in ("iteration","validation") and not set(registered(protocol,selection,"ablation")) <= previous("ablation"):
+        raise RuntimeError("Complete ablations before additional experiments")
+    if wave == "iteration" and any(r["wave"] == "validation" for r in rows):
+        raise RuntimeError("Independent validation already started")
+    if wave=="validation" and "iteration" in protocol and selection.get("iteration_outcome") != "budget_deferred":
+        if previous("iteration") != {(i,CHALLENGER) for i in protocol["ablation"]}:
+            raise RuntimeError("Complete the registered iteration before independent validation")
+    if wave == "validation" and "iteration" in protocol:
+        from scripts.freeze_adaptive import freeze_choice
+        development = [r for r in rows if r["wave"]!="validation"]
+        expected = freeze_choice(dict(selection,frozen_policy=None),protocol,development)
+        if any(selection.get(k) != expected[k] for k in ("ablation_outcome","original_incumbent","iteration_outcome",
+                                                         "frozen_policy","freeze_source_runs")):
+            raise ValueError("Frozen policy or registered source runs disagree with completed development")
     if wave == "confirm":
         return confirmation(protocol["train"],selection["discovery_policy"],rows,base.read(HISTORY)["paired"])
     return registered(protocol,selection,wave)
 
 
-def confirm_fits(rows, cells):
+def confirm_fits(rows, cells, wave="confirm"):
     """Protect the initial validation trio plus rolling capacity to reserve the final arm."""
     validation = [r for r in rows if r["wave"]=="validation"]
     missing = 18-len(validation)
     training = [r for r in rows if r["wave"]=="train" and r["state"]=="finished"]
-    left = len(cells) - sum(r["wave"]=="confirm" for r in rows)
+    left = len(cells) - sum(r["wave"]==wave for r in rows)
     future = min(3,missing)
     prior_to_last = max(0, missing-1)
     cash, minutes = available(rows)
@@ -288,8 +333,8 @@ def drive(wave, parallel=2, limit=None, once=False):
                 slots = parallel-len(active)
                 if limit is not None:
                     slots=min(slots,limit-count)
-                if wave=="confirm" and remaining and not any(r["wave"]=="confirm" for r in rows) and not confirm_fits(rows,cells):
-                    print("Confirmation deferred to protect independent validation capacity",flush=True)
+                if wave in ("confirm","iteration") and remaining and not any(r["wave"]==wave for r in rows) and not confirm_fits(rows,cells,wave):
+                    print(f"{wave} deferred to protect independent validation capacity",flush=True)
                     return
                 if remaining and slots>0 and not any(not r.get("run") for r in active):
                     sha, fingerprint = reviewed_revision(wave,selection)
@@ -300,6 +345,8 @@ def drive(wave, parallel=2, limit=None, once=False):
                                 raise RuntimeError(f"Cannot reserve next cell: {cash} CNY, {minutes} minutes")
                             break
                         row = reserve(rows,wave,i,p,sha,fingerprint,parallel)
+                        if wave in ("iteration","validation") and "iteration" in protocol:
+                            row["implementation_sha256"] = selection["implementation_sha256"]
                         if identify(row):
                             raise RuntimeError("Remote run exists without its local budget reservation")
                         base.save(LEDGER,rows)
@@ -333,6 +380,9 @@ def main():
     if args.command=="check-input":
         selection = base.read(SELECTION)
         verify_implementation(selection,ROOT)
+        if args.wave in ("train","ablation","confirm") and "discovery_revision" in selection:
+            if os.getenv("GITHUB_SHA") != selection["discovery_revision"]:
+                parser.error("Original cells require the registered discovery revision")
         if (args.wave not in WAVES or args.budget!=str(TASK) or args.ticket!=ticket(args.wave,args.instance,args.policy)
                 or (args.instance,args.policy) not in registered(base.read(PROTOCOL),selection,args.wave)):
             parser.error("Input outside registered experiment")

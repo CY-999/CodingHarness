@@ -4,7 +4,7 @@ import json
 import re
 
 
-EVIDENCE_POLICIES = ("stable-evidence", "verified-evidence")
+EVIDENCE_POLICIES = ("stable-evidence", "verified-evidence", "readiness-evidence")
 EXCERPT_CHARS = 2800
 WORDS = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]{2,}")
 STOP = set("the this that with from import have should issue test tests python bash testbed return true false"
@@ -129,6 +129,8 @@ class AdaptiveEvidence:
         self.version, self.epoch, self.index = None, 0, 0
         self.local, self.probes, self.versioned_tests = {}, {}, {}
         self.issue_text, self.previous_stamp = "", None
+        self.first_changed_patch_seen = False
+        self.batch_has_test_receipt = False
 
     def snapshot(self):
         # Projection and state are rebuilt deterministically from the canonical history on resume.
@@ -156,6 +158,7 @@ class AdaptiveEvidence:
                 self.issue = terms(self.issue_text)
             if role == "assistant":
                 self.commands = {t:json.loads(args)["command"] for t,args in calls}
+                self.batch_has_test_receipt = False
             if role == "tool" and isinstance(content,str):
                 content = self._observe(content,self.commands.get(call_id,""),rc,stamp,receipt or {})
             self.contents.append(content)
@@ -190,11 +193,21 @@ class AdaptiveEvidence:
                 limit += limit // 2
             view = excerpt(text,limit,self.issue,command,self.seen)
         self.seen.update(text.splitlines())
-        if self.name == "verified-evidence":
+        if self.name in ("verified-evidence", "readiness-evidence"):
             comparable = sealed and stamp == self.previous_stamp and len(self.commands) == 1
             note = self._verification(command,rc,receipt,changed,sealed,comparable)
             if note:
                 view += "\n[Verification " + note + "]"
+        if self.name == "readiness-evidence":
+            # A test within a multi-action batch may precede the edit. Suppress on
+            # ambiguity rather than claiming that the first changed patch lacks evidence.
+            self.batch_has_test_receipt |= (receipt.get("state") in {"passed","failed","error"}
+                                            or bool(receipt.get("invocation") and receipt.get("exits")))
+            if sealed and stamp != EMPTY_PATCH and not self.first_changed_patch_seen:
+                self.first_changed_patch_seen = True
+                if not self.batch_has_test_receipt:
+                    view += (f"\n[Readiness patch {stamp[:12]}; no repository pytest result "
+                             "has been linked to this patch by the runtime.]")
         self.previous_stamp = stamp if sealed else None
         return view
 
