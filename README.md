@@ -1,0 +1,15 @@
+# CodingHarness
+
+Windows 负责研发与离线分析。GitHub Actions 使用两个一次性 Ubuntu Runner，分别运行原始 mini-SWE-agent 控制循环与官方 SWE-bench 补丁验收。[实测结果与轨迹诊断](docs/baseline-results.md) · [架构与扩展点](docs/architecture.md) · [实验约定](experiments/protocol.md) · [上游来源](upstream/SOURCE.md)
+
+## 运行单题
+
+私库需要名为 `DEEPSEEK_API_KEY` 的 Repository Secret。只有推理作业的模型探针和 Agent 控制步骤引用此密钥。实验操作者先核对已消费额度与历史运行，确认题目尚未派发，再在 Actions → Single-instance baseline → Run workflow 选择预注册实例。命令行等价入口为 `gh workflow run baseline.yml -R CY-999/CodingHarness -f instance=<预注册的实例 ID>`。推理派发会产生真实 API 费用；重新派发会开启新的单题账本。阶段总预算按所有派发的账本和 Runner 时间合计。
+
+如已取得单题复评授权，在同一入口填写既有 prediction_run，仅下载指定私库运行的预测并执行独立评分；推理作业跳过。Requests Smoke 评分需要同一隔离网内的 httpbin 服务，其余任务两端容器均断网。
+
+归档按运行 ID 分目录保存。推理证据、仅含三个字段的预测 JSONL、官方评分分别使用独立的 artifact；在线保留 1 天，本地使用 `gh run download <run-id> -R CY-999/CodingHarness -D artifacts/<run-id>` 留存。另存 GitHub 作业起止信息为 github-run.json。原始轨迹和验收日志仅作私有证据，不提交 Git，评测数据不得作为后续任务的输入。
+
+## 离线诊断
+
+使用包含 requirements/inference.in 所列版本的 Python 环境执行 `python scripts/analyze_runs.py artifacts/<运行ID> ... --out artifacts/baseline-analysis.json`。统计脚本从本地读取推理账本、结构化轨迹、采样和评分摘要，不调用模型。精确输入与输出 Token 取自服务端 usage，各类消息的占比仅由本地代理分词器估算。
