@@ -25,6 +25,9 @@ fi
 [[ "$DATA_REV" =~ ^[0-9a-f]{40}$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
 [[ "$IMAGE" =~ ^swebench/sweb\.eval\.x86_64\.[a-z0-9_.-]+$ ]]
 run_id="$mode-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+export EVAL_HTTP_NETWORK=""
+httpbin_image=kennethreitz/httpbin@sha256:599fe5e5073102dbb0ee3dbb65f049dab44fa9fc251f6835c9990f8fb196a72b
+httpbin_container="httpbin-$run_id"
 export PIP_DISABLE_PIP_VERSION_CHECK=1 HF_HUB_DISABLE_TELEMETRY=1
 mkdir -p evidence
 exec > >(tee evidence/run.log) 2>&1
@@ -47,6 +50,11 @@ cleanup() {
   set +e
   phase cleanup
   docker rm -f "sweb.eval.$INSTANCE.$run_id" 2>/dev/null
+  if [[ -n "$EVAL_HTTP_NETWORK" ]]; then
+    docker rm -f "$httpbin_container" 2>/dev/null
+    docker network rm "$EVAL_HTTP_NETWORK"
+    docker image rm "$httpbin_image" 2>/dev/null
+  fi
   docker image rm "$IMAGE:latest" "$IMAGE@$digest" 2>/dev/null
   rm -f -- "$instance_file"
   kill "$monitor" 2>/dev/null
@@ -112,6 +120,35 @@ phase pull_and_unpack
 docker tag "$IMAGE@$digest" "$IMAGE:latest"
 docker image inspect --format 'platform={{.Os}}/{{.Architecture}} size_bytes={{.Size}} id={{.Id}}' "$IMAGE:latest"
 sample
+if [[ "$INSTANCE" == psf__requests-863 ]]; then
+  phase http_test_service
+  EVAL_HTTP_NETWORK="http-test-$run_id"
+  echo "httpbin service: $httpbin_image (port 80, internal bridge, no host port)"
+  docker pull --platform linux/amd64 "$httpbin_image"
+  docker network create --internal --driver bridge \
+    --opt com.docker.network.bridge.gateway_mode_ipv4=isolated "$EVAL_HTTP_NETWORK"
+  docker run -d --rm --pull=never --name "$httpbin_container" \
+    --network "$EVAL_HTTP_NETWORK" --network-alias httpbin.org \
+    --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges \
+    --read-only --tmpfs /tmp:rw,nosuid,nodev,size=32m --pids-limit 64 --memory 256m "$httpbin_image"
+  # Verify the actual service from the same isolated network as the tests.
+  docker run --rm -i --pull=never --network "$EVAL_HTTP_NETWORK" \
+    --cap-drop ALL --security-opt no-new-privileges --entrypoint python "$IMAGE:latest" - <<'PY'
+import json, time, urllib.request
+
+for attempt in range(10):
+    try:
+        with urllib.request.urlopen("http://httpbin.org/get", timeout=2) as response:
+            if json.load(response)["url"] != "http://httpbin.org/get":
+                raise ValueError("Unexpected httpbin response")
+        print("Verified real httpbin service via internal DNS")
+        break
+    except OSError:
+        if attempt == 9:
+            raise
+        time.sleep(1)
+PY
+fi
 phase evaluation
 /usr/bin/time -v python scripts/official_evaluation.py \
   --dataset_name "$instance_file" --split test --instance_ids "$INSTANCE" \

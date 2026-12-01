@@ -42,7 +42,9 @@ flowchart LR
 
 推理控制进程持有模型密钥，工作目录和 Docker Socket 均不挂入任务容器。模型输出只能作为显式 Docker 环境的动作。评分作业仅接收单行预测，其三个字段为 `instance_id`、`model_name_or_path` 和 `model_patch`。独立评分作业按固定快照生成 `TestSpec`，从指定摘要拉取官方镜像，在新容器中应用预测补丁、执行官方脚本，再用官方日志解析器统计目标测试。预测模式仅从 Parquet 投影构建评测所需字段，Gold 模式才额外读取参考补丁。测试日志和评分产物只保存在私有验收侧。
 
-独立启动器把 SWE-bench 5.0.2 请求的 `SYS_ADMIN` 能力移除，设置关闭网络和禁止提权。补丁应用、测试脚本、解析器和评分函数均使用发行版代码。评测脚本记录依赖、镜像摘要、用时和每两秒采样的文件系统余量及宿主可用内存；两次采样之间的瞬时峰值无法由该记录确定。[评测入口](../scripts/evaluate.sh) · [容器启动策略](../scripts/official_evaluation.py) · [已通过 Gold 运行的依赖](../requirements/evaluation.txt) · [官方发行版](https://pypi.org/project/swebench/5.0.2/)
+独立启动器移除 SWE-bench 5.0.2 请求的 `SYS_ADMIN` 能力，禁止提权，默认关闭网络。Requests 的 Smoke 验收有一个例外。首次评分的容器使用 `network=none`，测试访问 `httpbin.org:80` 时 DNS 失败。复评使用仅在评分作业内可见的内部 Docker 网络，把同一主机名解析到独立的真实 httpbin 服务。镜像按摘要固定，网络无公网出口或宿主端口映射。推理容器仍保持断网。该复评改变了 HTTP 服务的部署位置；服务器实现版本及响应可能与公网部署不同。
+
+补丁应用、测试脚本、解析器和评分函数均使用发行版代码。评测脚本记录依赖、镜像摘要、用时和每两秒采样的文件系统余量及宿主可用内存；两次采样之间的瞬时峰值无法由该记录确定。[评测入口](../scripts/evaluate.sh) · [容器启动策略](../scripts/official_evaluation.py) · [已通过 Gold 运行的依赖](../requirements/evaluation.txt) · [官方发行版](https://pypi.org/project/swebench/5.0.2/) · [httpbin 镜像](https://hub.docker.com/r/kennethreitz/httpbin)
 
 读取结果时，应同时查看官方汇总、逐题报告及测试输出。`resolved_ids` 标识通过的任务，`unresolved_ids` 可能包含测试失败，`error_ids` 需要结合运行日志定位。空补丁会进入 `empty_patch_ids`；官方跳过该题测试，不能据此宣称完成了补丁验收。评分作业成功退出与任务解决是两个独立指标。
 

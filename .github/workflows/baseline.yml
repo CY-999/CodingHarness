@@ -2,6 +2,10 @@ name: Single-instance baseline
 on:
   workflow_dispatch:
     inputs:
+      prediction_run:
+        description: Existing prediction run ID for evaluation only (leave blank for inference)
+        type: string
+        required: false
       instance:
         description: Preregistered instance
         required: true
@@ -25,7 +29,7 @@ env:
   LITELLM_LOCAL_MODEL_COST_MAP: 'True'
 jobs:
   inference:
-    if: github.run_attempt == 1
+    if: github.run_attempt == 1 && !inputs.prediction_run
     runs-on: ubuntu-24.04
     timeout-minutes: 16
     steps:
@@ -81,7 +85,10 @@ jobs:
           retention-days: 1
   evaluation:
     needs: inference
-    if: success()
+    if: always() && !cancelled() && (needs.inference.result == 'success' || (inputs.prediction_run && needs.inference.result == 'skipped'))
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -94,6 +101,8 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: prediction
+          run-id: ${{ inputs.prediction_run || github.run_id }}
+          github-token: ${{ github.token }}
           path: prediction
       - name: Independent official evaluation
         run: bash scripts/evaluate.sh "$INSTANCE" prediction/prediction.jsonl
