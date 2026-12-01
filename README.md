@@ -1,5 +1,9 @@
 # CodingHarness
 
+上下文实验使用同一 Reliable Runtime 比较完整历史、早期工具观测屏蔽及递归摘要。[研究与选窗](docs/context-policies.md) · [开发集及实验协议](experiments/context-protocol.md) · [实证结果](docs/context-results.md) · [逐题指标](docs/context-tables.md)
+
+复算时在仓库根目录执行 `python -m scripts.test`。已下载的私有运行可用 `python -m scripts.context_study report` 汇总账本，`python -m scripts.study_traces` 核对请求与轨迹，`python -m scripts.study_report --out <新的 Markdown 路径>` 生成逐题表。真实运行入口为 `python -m scripts.context_study drive <wave>`，按阶段账本单并发派发。`runtime`、`paired`、`summary` 分别对应旧任务、配对开发集及预先指定的摘要臂。同题事后诊断使用 `summary-length`，只提高辅助摘要的输出上限。独立补充评分使用 `requests-regrade` 与 `candidate`，单独记录原补丁及终态候选的评分。上下文实验的云端产物保留 3 天，本地原始证据及校验和按运行 ID 保存在 `artifacts/context-study/`。
+
 可选的可靠性 Runtime 共用冻结基线的循环和任务环境，提供预算校准、状态恢复、候选补丁保全及离线回放。[Runtime 与运行入口](docs/runtime.md) · [预算与误差实测](docs/budget-calibration.md) · [故障注入与官方验收](docs/runtime-validation.md)
 
 Windows 负责研发与离线分析。GitHub Actions 使用两个一次性 Ubuntu Runner，分别运行原始 mini-SWE-agent 控制循环与官方 SWE-bench 补丁验收。[实测结果与轨迹诊断](docs/baseline-results.md) · [架构与扩展点](docs/architecture.md) · [实验约定](experiments/protocol.md) · [上游来源](upstream/SOURCE.md)

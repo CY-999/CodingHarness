@@ -214,7 +214,7 @@ def rescore_section(cells,new,store):
                         r.get("runner_seconds"),r.get("rounded_job_minutes"),r["held_minutes"]])
     if not entries:
         return []
-    sections = ["## Requests 原预测的环境敏感性复验",table(["条件","初评","复评","补丁字节核验","探针及环境检查",
+    sections = ["## Requests 原预测的环境敏感性复验",table(["条件","初评","复评","补丁字节核验","满足全部环境采用条件",
                                                         "Runner 秒","逐作业进位分","预算占用分"],entries)]
     if (len(corrected)==2 and corrected["full"]["head_sha"]==corrected["mask"]["head_sha"]):
         arm_counts = []

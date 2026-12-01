@@ -27,3 +27,7 @@
 真实 httpbin 0.4.1、pytest-mock 0.11.0 及该基线声明的应用依赖在隔离容器内离线准备。控制端核验十个发布包的 SHA-256。七个 wheel 由 pip 安装，另三个历史源码包直接加载发行包中的 Python 库和随包数据。这样可使用 MarkupSafe 已发布的纯 Python 实现，无需为旧 C 扩展配置编译器或构建工具。pytest-httpbin 原版本 0.2.0 的测试服务器证书已于 2025-06-23 到期，复验选择同 fixture 接口的 1.0.2，其公开证书有效至 2039-02-06。1.0.x 增加 IP SAN，可能影响专门验证旧版证书警告的用例，因此单列环境敏感性。[插件版本记录](https://github.com/kevin1024/pytest-httpbin) · [Requests 对证书变化的记录](https://github.com/psf/requests/issues/5530)
 
 探针须通过真实 HTTP、开启证书验证的 HTTPS，以及冻结公开源码内两个超时用例、一个 mocker 用例和一个经由 pytest-httpbin fixture 的 HTTP 用例。四个节点均可在首次外层日志中核对。只有两个原预测摘要相符、同一版本下的两次验收完成且无残余已知环境错误时，才展示修正该实例后的配对解决率。原始结果始终保留。
+
+两次原补丁复验均在提交 `6ad7aaeac0` 上完成。逐臂对比归档的 `patch.diff`，复验与各自初评的 SHA-256 相同。两个容器均以 Python 3.9.20 通过完整环境探针，官方目标测试均为 1/1、回归均为 75/75，评分均为 resolved。两次初评各有 108 个 fixture 初始化错误，合计 216 次。按每臂 185 个外层节点对齐，原有 108 个初始化错误在两次复验中各转为 105 个通过、2 个失败、1 个预期失败。另有两个原先失败的超时回归转为通过。两臂的外层最终均为 181 passed、2 failed、1 xfailed、1 xpassed。[Full 原补丁复验](https://github.com/CY-999/CodingHarness/actions/runs/46651545755) · [Mask 原补丁复验](https://github.com/CY-999/CodingHarness/actions/runs/46652174548)
+
+两个剩余失败均在官方目标与回归清单之外。`test_conflicting_post_params` 将表达式字符串传给 `pytest.raises`，pytest 7.4.4 在调用 Requests 前即报 TypeError。`test_https_warnings` 期望 `SubjectAltNameWarning`，两份日志记录的实际警告元组均为空，与更新后的测试证书包含 SAN 一致。保留这两次补充官方评分，同时按冻结条件保留初评作为主表数据，环境修正配对解决率不予采用。
