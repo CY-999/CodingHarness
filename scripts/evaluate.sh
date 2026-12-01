@@ -122,12 +122,17 @@ phase pull_and_unpack
 docker tag "$IMAGE@$digest" "$IMAGE:latest"
 docker image inspect --format 'platform={{.Os}}/{{.Architecture}} size_bytes={{.Size}} id={{.Id}}' "$IMAGE:latest"
 sample
-if [[ "$INSTANCE" == pytest-dev__pytest-5103 ]]; then
+build_lock=''
+case "$INSTANCE" in
+  pytest-dev__pytest-5103|pytest-dev__pytest-8906|pallets__flask-5063) build_lock=requirements/pytest-build.txt ;;
+  pylint-dev__pylint-7993) build_lock=requirements/pylint-build.txt ;;
+esac
+if [[ -n "$build_lock" ]]; then
   phase offline_build_dependencies
-  export EVAL_WHEELHOUSE="$RUNNER_TEMP/pytest-build-wheels"
-  mkdir "$EVAL_WHEELHOUSE"
+  EVAL_WHEELHOUSE=$(mktemp -d "$RUNNER_TEMP/sweb-build-wheels-XXXXXXXX")
+  export EVAL_WHEELHOUSE
   python -m pip download --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes \
-    --dest "$EVAL_WHEELHOUSE" -r requirements/pytest-build.txt
+    --dest "$EVAL_WHEELHOUSE" -r "$build_lock"
   (cd "$EVAL_WHEELHOUSE" && sha256sum -- *.whl) > evidence/build-wheel-sha256.txt
 fi
 if [[ "$INSTANCE" == psf__requests-863 ]]; then

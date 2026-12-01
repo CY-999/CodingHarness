@@ -5,6 +5,8 @@ import ast
 from collections import Counter
 from copy import deepcopy
 import hashlib
+import gzip
+import zipfile
 from importlib.metadata import distribution
 import json
 from pathlib import Path
@@ -14,7 +16,7 @@ from typing import Callable
 from tokenizers import Tokenizer
 
 from harness.budget import BudgetManager
-from harness.context import ContextPolicy, FullHistory
+from harness.context import ContextPolicy, FullHistory, RollingSummary, make_policy, _digest
 from scripts.deepseek_model import compact, read_usage
 
 
@@ -58,6 +60,88 @@ def _check(condition, detail):
         raise ValueError(f"Inconsistent trajectory: {detail}")
 
 
+class StudyViews:
+    """Read the actual agent/summary interleave. Projection is checked at its causal boundary."""
+
+    def __init__(self, evidence, ledger, name):
+        self.raw = {}
+        with (evidence / "request_views.jsonl.gz").open("rb") as packed, \
+                gzip.open(packed, "rt", encoding="utf8") as stream:
+            for i, line in enumerate(stream, start=1):
+                row = json.loads(line)
+                _check(row["call"] == i, "study view sequence")
+                self.raw[i] = row
+        self.summary = None
+        if name == "summary":
+            # The offline path calls only next_request/current_view. Never give it a transport.
+            self.summary = RollingSummary(object(), None)
+        self.policy = make_policy(name) if name != "summary" else None
+        events = evidence / "context.jsonl"
+        self.events = read_rows(events) if events.is_file() else []
+        self.aux = {}
+        self.agent_ledger = []
+        self.summary_rows = []
+        groups = []
+        for e in ledger:
+            if e["event"] == "reserved":
+                _check(e["call"] == len(groups)+1, "study ledger sequence")
+                groups.append([e])
+            else:
+                _check(groups and e["call"] == len(groups) and len(groups[-1]) == 1, "study ledger ending")
+                groups[-1].append(e)
+        _check(len(groups) == len(self.raw), "study archive view count")
+        next_agent = 1
+        for group in groups:
+            r = group[0]
+            archived = self.raw[r["call"]]
+            payload = archived["payload"]
+            _check(archived["purpose"] == r["purpose"] and sha256(compact(payload)) == r["wire_sha256"],
+                   "study request digest or purpose")
+            if r["purpose"] == "summary":
+                _check(self.summary and "tools" not in payload, "unexpected auxiliary request")
+                self.aux.setdefault(next_agent, []).append(group)
+            else:
+                _check(r["purpose"] == "agent", "unsupported purpose")
+                self.agent_ledger.extend(dict(e, provider_call=e["call"], call=next_agent) for e in group)
+                next_agent += 1
+
+    def before(self, n, history, manager, apply):
+        for group in self.aux.pop(n, []):
+            reserve, ending = group[0], group[-1]
+            request = self.raw[reserve["call"]]["payload"]
+            expected = self.summary.next_request(history)
+            _check(expected and expected[1] == request["messages"], "summary source history")
+            usage = read_usage(ending) if ending["event"] in {"settled", "reserve_breach"} else None
+            if ending["event"] == "settled":
+                if apply:
+                    quote = manager.estimate(compact(request), request["max_tokens"])
+                    _check(not quote.blocked_reason, "observed summary outside replay budget")
+                    manager.settle(quote, usage["prompt_tokens"], usage["completion_tokens"])
+                if self.events and self.events[0]["response_id"] == ending["response_id"]:
+                    event = self.events.pop(0)
+                    cut = expected[0]
+                    _check(event["event"] == "summary" and event["cut"] == cut
+                           and event["source_sha256"] == _digest(history[:cut]), "summary digest or boundary")
+                    self.summary.restore({"window":event["window"], "batch":event["batch"], "cut":cut,
+                                          "digest":event["source_sha256"], "summary":event["summary"]})
+            info = {"provider_call": reserve["call"], "status": ending["event"], "usage": usage,
+                    "reserve_cny": reserve["reserve_cny"], "cost_estimate_cny": ending.get("cost_estimate_cny")}
+            self.summary_rows.append(info)
+            yield info
+
+    def sent(self, history, reserved):
+        if self.summary:
+            _check(self.summary.next_request(history) is None, "missing verified summary before agent call")
+            view = self.summary.current_view(history)
+        else:
+            view = self.policy.select(history)
+        projected = wire_messages(view)
+        if "provider_call" in reserved:
+            archived = self.raw[reserved["provider_call"]]["payload"]["messages"]
+            _check(projected == archived, "recorded study view disagrees with trajectory")
+        return projected
+
+
 class ProxyTokenizer:
     """Diagnostic only. The vocabulary is different from DeepSeek's tokenizer."""
     def __init__(self):
@@ -77,10 +161,21 @@ def replay(folder: Path, *, policy: ContextPolicy | None = None, manager: Budget
     budget blocks, the first stop is recorded; subsequent events describe only
     the original history. No predictive claims are made about changed actions.
     """
+    as_recorded = policy is None
     policy = policy if policy is not None else FullHistory()
+    if getattr(policy, "requires_model", False):
+        raise ValueError("Offline replay cannot invoke a model-backed context policy")
     manager = manager if manager is not None else BudgetManager()
     tokenizer = tokenizer if tokenizer is not None else ProxyTokenizer()
+    options = (policy, manager, on_event, tokenizer, as_recorded)
     evidence = folder / "inference-evidence"
+    if not evidence.is_dir() and (folder / "inference-evidence.zip").is_file():
+        with zipfile.ZipFile(folder / "inference-evidence.zip") as archive:
+            return _replay(folder, zipfile.Path(archive), *options)
+    return _replay(folder, evidence, *options)
+
+
+def _replay(folder, evidence, policy, manager, on_event, tokenizer, as_recorded):
     trajectory = read_json(evidence / "trajectory.json")
     status = read_json(evidence / "status.json")
     messages = trajectory["messages"]
@@ -97,6 +192,10 @@ def replay(folder: Path, *, policy: ContextPolicy | None = None, manager: Budget
     tool_file = evidence / "tools.jsonl"
     tools = read_rows(tool_file) if tool_file.exists() or status["tool_calls"] else []
     _check(sum(e["event"] == "reserved" for e in ledger) == count, "missing requests")
+    study = None
+    if status.get("study_policy") and count:
+        study = StudyViews(evidence, ledger, status["study_policy"])
+        ledger = study.agent_ledger
     _check(len(tools) == status["tool_calls"], "tool count")
     tool_schema = bash_schema()
     steps, history, pending = [], [], {}
@@ -119,7 +218,7 @@ def replay(folder: Path, *, policy: ContextPolicy | None = None, manager: Budget
     def describe(reserved, settled=None):
         nonlocal first_stop, unmetered_from
         n = len(steps) + 1
-        sent = wire_messages(history)
+        sent = study.sent(history, reserved) if study else wire_messages(history)
         original = payload_for(reserved, sent, tool_schema)
         original_wire = compact(original)
         byte_upper = len(original_wire) + 2048 + 64 * len(sent)
@@ -130,7 +229,7 @@ def replay(folder: Path, *, policy: ContextPolicy | None = None, manager: Budget
             for m in sent:
                 sizes[m["role"]] += len(compact(m))
             _check(dict(sizes) == reserved["prompt_message_bytes_by_role"], f"call {n} role bytes")
-        selected = wire_messages(policy.select(deepcopy(history)))
+        selected = sent if as_recorded else wire_messages(policy.select(deepcopy(history)))
         modified = compact(payload_for(reserved, selected, tool_schema))
         matched = modified == original_wire
         quote = manager.estimate(modified, reserved["max_tokens"])
@@ -157,6 +256,9 @@ def replay(folder: Path, *, policy: ContextPolicy | None = None, manager: Budget
                "proxy_full_wire": tokenizer.count(modified),
                "proxy_by_role": dict(counts), "message_bytes_by_role": reserved.get("prompt_message_bytes_by_role"),
                "tool_schema_bytes": len(compact([tool_schema]))}
+        if study:
+            row["provider_call"] = reserved.get("provider_call")
+            row["canonical_messages"] = len(history)
         if synthetic:
             row["synthetic_prompt_tokens"] = actual
         emit("request_check", **row)
@@ -169,6 +271,9 @@ def replay(folder: Path, *, policy: ContextPolicy | None = None, manager: Budget
 
     for message in messages:
         role, extra = message["role"], message.get("extra", {})
+        if study and (role == "exit" or "response" in extra):
+            for auxiliary in study.before(len(steps)+1, history, manager, as_recorded and first_stop is None):
+                emit("auxiliary_request", **auxiliary)
         if role == "exit":
             if tool_stop:
                 _check(tool_stop == exit_status, "tool interruption disagrees with terminal event")
@@ -201,7 +306,13 @@ def replay(folder: Path, *, policy: ContextPolicy | None = None, manager: Budget
                 params = ({k: ledger[0][k] for k in ("requested_model", "parameters", "max_tokens")} if ledger else
                           {"requested_model": model_config["model_name"], "parameters": model_config["model_kwargs"],
                            "max_tokens": model_config["max_tokens"]})
-                blocked = describe(params)
+                pending_summary = study.summary.next_request(history) if study and study.summary else None
+                if pending_summary is not None:
+                    # The auxiliary action was blocked before it could generate the next main view.
+                    blocked = {"call": len(steps)+1, "purpose": "summary", "policy_block":exit_status,
+                               "recorded_actual": None, "selected_actual":None}
+                else:
+                    blocked = describe(params)
                 if exit_status == "ContextLimit" and "runtime_options" not in status:
                     _check(blocked["original_context_block"], "frozen context stop not reproduced")
             emit("terminal", status=exit_status)
@@ -259,10 +370,12 @@ def replay(folder: Path, *, policy: ContextPolicy | None = None, manager: Budget
             emit("message", message=message)
         history.append(message)
     _check(tool_index == len(tools), "orphaned tool evidence")
+    _check(not study or (not study.aux and not study.events), "orphaned summary evidence")
     return {"instance_id": status["instance_id"], "archive": folder.name, "exit_status": exit_status,
             "evidence_class": "deterministic_fixture" if synthetic else "provider",
             "request_without_model_action": unmatched_attempt,
             "events": dict(events), "first_policy_stop": first_stop, "blocked_request": blocked,
+            **({"auxiliary_requests": study.summary_rows, "recorded_policy":status["study_policy"]} if study else {}),
             "unknown_cumulative_usage_from_call": unmetered_from,
             "steps": steps, "rendered_observations": observation_sizes,
             "proxy_matched_tokens_by_role": dict(observed_role_totals),

@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,8 +22,23 @@ NAMES = {"runtime-evidence", "official-evidence", "candidate-prediction"}
 
 
 def api(path, **kwargs):
-    return subprocess.run(["gh", "api", f"repos/{REPO}/{path}"], check=True,
-                          timeout=180, stdin=subprocess.DEVNULL, **kwargs)
+    # GETs are idempotent. A broken transfer must start with an empty output file.
+    sink = kwargs.get("stdout")
+    for attempt in range(3):
+        try:
+            return subprocess.run(["gh", "api", f"repos/{REPO}/{path}"], check=True,
+                                  timeout=90, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, **kwargs)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            error = (exc.stderr or b"").lower()
+            temporary = isinstance(exc, subprocess.TimeoutExpired) or any(
+                term in error for term in (b"timeout", b"connection", b"eof", b"tls handshake",
+                                           b"http 502", b"http 503", b"http 504"))
+            if attempt >= 2 or not temporary:
+                raise
+            if hasattr(sink, "seek"):
+                sink.seek(0)
+                sink.truncate()
+            time.sleep(2 ** (attempt + 1))
 
 
 def lookup(run_id, workflow=WORKFLOW):
@@ -95,7 +111,7 @@ def collect(run, root=ROOT / "artifacts", *, source_id=None, study=False):
     manifest = folder / "collection.json"
     workflow = GRADE_WORKFLOW if source_id is not None else WORKFLOW
     if study:
-        workflow = ".github/workflows/context-study.yml"
+        workflow = ".github/workflows/context-candidate.yml" if study == "candidate" else ".github/workflows/context-study.yml"
         if source_id is not None or run["path"] != workflow:
             raise ValueError("Unexpected study archive source")
     identity = {"repo": REPO, "run_id": rid, "workflow": workflow, "head_sha": run["head_sha"], "attempt": 1}
@@ -161,7 +177,7 @@ def collect(run, root=ROOT / "artifacts", *, source_id=None, study=False):
         names = {a["name"] for a in artifacts}
         allowed = {"evaluation"} if source_id is not None else NAMES
         if study:
-            allowed = {"inference-evidence", "prediction", "evaluation"}
+            allowed = {"candidate-prediction", "evaluation"} if study == "candidate" else {"inference-evidence", "prediction", "evaluation"}
         if (len(artifacts) != listing["total_count"] or len(names) != len(artifacts) or not names <= allowed
                 or run["conclusion"] == "success" and names != allowed):
             raise ValueError("Unexpected or incomplete artifact inventory")

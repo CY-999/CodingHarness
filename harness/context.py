@@ -85,18 +85,31 @@ class RollingSummary:
             raise ValueError("Incompatible summary checkpoint")
         self.cut, self.digest, self.summary = state["cut"], state["digest"], state["summary"]
 
-    def select(self, messages):
+    def next_request(self, messages):
+        """Build the next summary input without executing an auxiliary request."""
         turns = _turns(messages)
         if self.cut and (len(messages) < self.cut or _digest(messages[:self.cut]) != self.digest):
             raise ValueError("Summary belongs to different source history")
         eligible = [i for i in turns if i >= self.cut]
-        if len(eligible) >= self.window + self.batch:
-            cut = eligible[-self.window]
-            first = turns[0]
-            material = {"task_messages": _wire(messages[:first]), "previous_summary": self.summary,
-                        "new_turns": _wire(messages[max(self.cut, first):cut])}
-            prompt = [{"role": "system", "content": SUMMARY_INSTRUCTION},
-                      {"role": "user", "content": json.dumps(material, ensure_ascii=False, separators=(",", ":"))}]
+        if len(eligible) < self.window + self.batch:
+            return None
+        cut, first = eligible[-self.window], turns[0]
+        material = {"task_messages": _wire(messages[:first]), "previous_summary": self.summary,
+                    "new_turns": _wire(messages[max(self.cut, first):cut])}
+        prompt = [{"role": "system", "content": SUMMARY_INSTRUCTION},
+                  {"role": "user", "content": json.dumps(material, ensure_ascii=False, separators=(",", ":"))}]
+        return cut, prompt
+
+    def current_view(self, messages):
+        if not self.cut:
+            return messages
+        handoff = {"role": "assistant", "content": "[Historical handoff]\n" + self.summary}
+        return [*messages[:_turns(messages)[0]], handoff, *messages[self.cut:]]
+
+    def select(self, messages):
+        request = self.next_request(messages)
+        if request:
+            cut, prompt = request
             reply, _ = self.model.complete(prompt, max_tokens=SUMMARY_OUTPUT, purpose="summary")
             choice = reply["choices"][0]
             value = choice["message"].get("content")
@@ -108,11 +121,7 @@ class RollingSummary:
                 self.record({"event": "summary", "response_id": reply["id"], "cut": cut,
                              "source_sha256": self.digest, "window": self.window, "batch": self.batch,
                              "summary": value})
-        if not self.cut:
-            return messages
-        # Use a plain assistant message. The handoff cannot impersonate a system or user message.
-        handoff = {"role": "assistant", "content": "[Historical handoff]\n" + self.summary}
-        return [*messages[:turns[0]], handoff, *messages[self.cut:]]
+        return self.current_view(messages)
 
 
 def make_policy(name, model=None, record=None, *, window=MASK_WINDOW):

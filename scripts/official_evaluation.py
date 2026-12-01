@@ -30,7 +30,9 @@ def main():
                 raise ValueError("Evaluation service bridge must be isolated")
         wheelhouse = os.environ.get("EVAL_WHEELHOUSE")
         if wheelhouse:
-            if os.environ["INSTANCE"] != "pytest-dev__pytest-5103" or network != "none":
+            wheelhouse_tasks = {"pytest-dev__pytest-5103", "pytest-dev__pytest-8906",
+                               "pallets__flask-5063", "pylint-dev__pylint-7993"}
+            if os.environ["INSTANCE"] not in wheelhouse_tasks or network != "none":
                 raise ValueError("Unexpected offline wheelhouse configuration")
             options["environment"] = {"PIP_NO_INDEX": "1", "PIP_FIND_LINKS": "/tmp/codingharness-wheels"}
         container = create_container(collection, image, **options, network_mode=network,

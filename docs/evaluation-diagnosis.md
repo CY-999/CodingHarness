@@ -1,0 +1,19 @@
+# 官方失败标签与离线评分依赖
+
+### Pytest 的歧义标签
+
+核查对象为确定性夹具的同补丁复验 `46620752457`。SWE-bench 5.0.2 的 `harness/reporting.py:89–109` 先读取逐题报告的 resolved 与 unresolved，再对 unresolved 和 error 个例串接测试输出及实例日志，追加分类。发行版 `harness/infra_failure.py:59–86` 顺序查找首个匹配签名。日志任意位置出现 `no tests ran` 或 `collected 0 items` 就会命中 `no_tests_collected`，归入 ambiguous。分类器没有区分外层测试会话和测试启动的内层 pytest。读取的是 PyPI wheel，已核验 SHA-256 为 `b7f0416a1e686eca22c2f749b5f816685a202835032f6683080e2b53545bbb62`。[官方发行包](https://pypi.org/project/swebench/5.0.2/)
+
+此案完整测试输出出现 5 处上述匹配，外层确实收集 72 项，最终为 3 failed、64 passed、5 skipped。目标测试 0/1，回归测试 64/64，官方逐题结果 unresolved。样本继续保留在解决率分母中。首次运行使用相同 284 字节补丁，PEP 517 构建依赖无法联网，触发优先级更高的 network_unreachable；复验日志确认使用离线 wheel 后安装成功。两次评测证据及原有分类均已保留。[首次运行](https://github.com/CY-999/CodingHarness/actions/runs/46618808588) · [独立复验](https://github.com/CY-999/CodingHarness/actions/runs/46620752457)
+
+### 新开发实例的评分准备
+
+在观察新增题结果前，检查了十个冻结公开基线提交根目录的 `pyproject.toml`。三个实例声明 PEP 517 构建依赖。为两种策略准备相同、无公网出口的评分容器，原有官方安装与评分命令均保留。控制端只下载锁定的纯 Python wheel，校验哈希后复制进对应的评分容器。pip 从容器内文件选择实际需要的依赖。
+
+| 实例 | 上游构建约束 | 本地 wheel 准备 |
+|---|---|---|
+| `pytest-dev__pytest-8906` | setuptools≥42、setuptools-scm[toml]≥3.4、wheel | 沿用已有五个固定 wheel，含 setuptools-scm 的 packaging、tomli 依赖。[公开构建清单](https://github.com/pytest-dev/pytest/blob/69356d20cfee9a81972dcbf93d8caf9eabe113e8/pyproject.toml) |
+| `pallets__flask-5063` | setuptools，setuptools.build_meta | 复用上述文件源；后端依据该任务自行选择。[公开构建清单](https://github.com/pallets/flask/blob/182ce3dd15dfa3537391c3efaf9c3ff407d134d4/pyproject.toml) |
+| `pylint-dev__pylint-7993` | setuptools~=62.6、wheel~=0.37.1 | 单独锁定 setuptools 62.6.0、wheel 0.37.1。原五个 wheel 中这两项版本超出声明范围。[公开构建清单](https://github.com/pylint-dev/pylint/blob/e90702074e68e20dc8e5df5013ee3ecf22139c3e/pyproject.toml) |
+
+其余七个公开基线根目录没有该构建文件，未据此推断其全部运行依赖已满足。Requests 新实例的公开 conftest 直接从 pytest-httpbin fixture 获取服务 URL，公开 requirements 锁定 pytest-httpbin 0.2.0、httpbin 0.4.1，保留断网容器。旧 Requests Smoke 的内部 DNS 服务继续只用于原实例。镜像元数据确认了平台与压缩体积，完整评分能力由各臂的实际安装日志、补丁应用、官方报告及外层测试输出验证。[公开 conftest](https://github.com/psf/requests/blob/36453b95b13079296776d11b09cab2567ea3e703/tests/conftest.py) · [公开依赖](https://github.com/psf/requests/blob/36453b95b13079296776d11b09cab2567ea3e703/requirements.txt)

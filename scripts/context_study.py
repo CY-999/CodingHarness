@@ -1,5 +1,6 @@
 """Drive a private, single-concurrency context study and reconcile each run before dispatching another."""
 import argparse
+from collections import Counter
 from datetime import datetime
 from decimal import Decimal
 import hashlib
@@ -15,6 +16,7 @@ from harness.checkpoint import _atomic, _locked
 from scripts.runtime_check import ROOT, REPO, api, collect, lookup
 
 WORKFLOW = ".github/workflows/context-study.yml"
+CANDIDATE_WORKFLOW = ".github/workflows/context-candidate.yml"
 STORE = ROOT / "artifacts/context-study"
 LEDGER = STORE / "ledger.json"
 TASK_BUDGET = Decimal("0.99")
@@ -22,6 +24,7 @@ API_CAP = Decimal("8")
 RUNNER_CAP = 300
 # Two standard jobs capped at 11 and 8 minutes, plus one rounding/setup minute per job.
 JOB_LIMITS = {"inference": 11, "evaluation": 8}
+CANDIDATE_JOBS = {"export": 2, "evaluation": 8}
 MAX_MINUTES = sum(JOB_LIMITS.values()) + len(JOB_LIMITS)
 
 
@@ -46,6 +49,8 @@ def tasks(wave):
                 if t["role"] == "development"]
     if wave == "runtime":
         return [(i, "full") for i in previous]
+    if wave == "candidate":
+        return [(previous[0], "runtime-candidate")]
     dev = [t["instance_id"] for t in read(ROOT / "experiments/context-tasks.json")["tasks"]]
     if not 10 <= len(dev) <= 15 or len(set(dev)) != len(dev) or set(dev).intersection(previous):
         raise ValueError("Invalid preregistered development manifest")
@@ -71,10 +76,16 @@ def reserve(rows, instance, policy, wave, sha):
     if any(r["ticket"] == ticket(instance, policy) for r in rows):
         raise ValueError("Duplicate task and policy")
     cash, minutes = available(rows)
-    if cash < TASK_BUDGET or minutes < MAX_MINUTES:
+    # Do not start a new pair if the second arm cannot be guaranteed even
+    # when the first consumes its full allocation.
+    required = 2 if wave == "paired" and not any(
+        r["wave"] == wave and r["instance"] == instance for r in rows) else 1
+    per_task = Decimal(0) if wave == "candidate" else TASK_BUDGET
+    maximum = sum(CANDIDATE_JOBS.values())+len(CANDIDATE_JOBS) if wave == "candidate" else MAX_MINUTES
+    if cash < required * per_task or minutes < required * maximum:
         raise RuntimeError(f"Insufficient remaining reservation: {cash} CNY and {minutes} minutes")
     row = dict(ticket=ticket(instance, policy), instance=instance, policy=policy, wave=wave, sha=sha,
-               state="dispatch_intent", held_cny=str(TASK_BUDGET), held_minutes=MAX_MINUTES)
+               state="dispatch_intent", held_cny=str(per_task), held_minutes=maximum)
     rows.append(row)
     return row
 
@@ -83,42 +94,55 @@ def git_api(path):
     return json.loads(api(path, stdout=subprocess.PIPE).stdout)
 
 
-def review():
+def review(candidate=False):
     meta = json.loads(subprocess.check_output(["gh", "api", "repos/" + REPO]))
     if not meta["private"] or meta["default_branch"] != "main":
         raise RuntimeError("Study requires private main")
-    names = git_api("actions/secrets?per_page=100")["secrets"]
-    if "DEEPSEEK_API_KEY" not in {s["name"] for s in names}:
-        raise RuntimeError("Model secret is unavailable")
+    if not candidate:
+        names = git_api("actions/secrets?per_page=100")["secrets"]
+        if "DEEPSEEK_API_KEY" not in {s["name"] for s in names}:
+            raise RuntimeError("Model secret is unavailable")
     sha = git_api("git/ref/heads/main")["object"]["sha"]
     local = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
     if local != sha:
         raise RuntimeError("Synchronize reviewed main before dispatch")
     # Enforce the resource assumptions behind the stage-level reservations.
     import yaml
-    work = yaml.safe_load(subprocess.check_output(["git", "-C", str(ROOT), "show", "HEAD:"+WORKFLOW]))
-    if (set(work["jobs"]) != set(JOB_LIMITS)
+    workflow = CANDIDATE_WORKFLOW if candidate else WORKFLOW
+    limits = CANDIDATE_JOBS if candidate else JOB_LIMITS
+    spec = subprocess.check_output(["git", "-C", str(ROOT), "show", "HEAD:"+workflow])
+    if candidate and (b"secrets." in spec.lower() or b"scripts/infer.py" in spec):
+        raise ValueError("Candidate scoring must be credential-free")
+    work = yaml.safe_load(spec)
+    if (set(work["jobs"]) != set(limits)
             or any(job["runs-on"] != "ubuntu-24.04" or type(job["timeout-minutes"]) is not int
-                   or not 0 < job["timeout-minutes"] <= JOB_LIMITS[k]
+                   or not 0 < job["timeout-minutes"] <= limits[k]
                    or job.get("strategy") for k,job in work["jobs"].items())):
         raise ValueError("Runner reservation does not cover this workflow")
     return sha
 
 
 def find_run(row):
-    listing = git_api("actions/workflows/context-study.yml/runs?branch=main&event=workflow_dispatch&per_page=100")
-    found = [r for r in listing["workflow_runs"] if r["display_title"] == title(row["instance"], row["policy"])]
+    workflow, label = run_identity(row)
+    listing = git_api(f"actions/workflows/{Path(workflow).name}/runs?branch=main&event=workflow_dispatch&per_page=100")
+    found = [r for r in listing["workflow_runs"] if r["display_title"] == label]
     if len(found) > 1:
         raise RuntimeError("The same study cell has multiple dispatches")
     return found[0]["id"] if found else None
+
+
+def run_identity(row):
+    if row["wave"] == "candidate":
+        return CANDIDATE_WORKFLOW, f"candidate/{row['source_run']}"
+    return WORKFLOW, title(row["instance"],row["policy"])
 
 
 def duration(a, b):
     return max(0, int((datetime.fromisoformat(b) - datetime.fromisoformat(a)).total_seconds()))
 
 
-def budget_minutes(jobs):
-    if len({j["name"] for j in jobs}) != len(jobs) or any(j["name"] not in JOB_LIMITS for j in jobs):
+def budget_minutes(jobs, limits=JOB_LIMITS):
+    if len({j["name"] for j in jobs}) != len(jobs) or any(j["name"] not in limits for j in jobs):
         raise ValueError("Unexpected jobs in study run")
     seconds = [duration(j["started_at"], j["completed_at"]) for j in jobs
                if j["conclusion"] != "skipped" and j["runner_id"]]
@@ -135,13 +159,51 @@ def zip_text(path, name):
         return z.read(name).decode("utf-8")
 
 
+def diagnostics(folder, instance):
+    inference = folder / "inference-evidence.zip"
+    tools = [json.loads(line) for line in (zip_text(inference, "tools.jsonl") or "").splitlines()]
+    state = json.loads(zip_text(inference, "checkpoint.json") or "{}").get("state", {})
+    exit_record = state.get("termination") or {}
+    candidate = state.get("candidate") or {}
+    tests = Counter()
+    masked = 0
+    for action in tools:
+        tests[(action.get("test") or {}).get("state", "unknown")] += 1
+        codes = (action.get("pipeline") or {}).get("returncodes") or []
+        if action.get("returncode") == 0 and any(code != 0 for code in codes):
+            masked += 1
+    flags, test_counts = [], {}
+    evaluation = folder / "evaluation.zip"
+    if evaluation.is_file():
+        with ZipFile(evaluation) as archive:
+            reports = [n for n in archive.namelist() if n.endswith(f"/{instance}/report.json")]
+            if len(reports) > 1:
+                raise ValueError("More than one official instance report")
+            if reports:
+                record = json.loads(archive.read(reports[0]))[instance]
+                for name, statuses in record.get("tests_status", {}).items():
+                    test_counts[name] = {key:len(values) for key,values in statuses.items()}
+            outcome = json.loads(zip_text(evaluation, "evidence/outcome.json") or "{}")
+            summary_path = outcome.get("official_report")
+            if summary_path and summary_path in archive.namelist():
+                official = json.loads(archive.read(summary_path))
+                flags = [key for key in ("infra_failure_ids", "ambiguous_failure_ids") if instance in official.get(key,[])]
+    return {"candidate_bytes":len(candidate["patch"].encode()) if "patch" in candidate else None,
+            "candidate_capture":exit_record.get("capture"), "candidate_pending_action":state.get("pending_action"),
+            "action_status_counts":dict(Counter(t.get("status","unknown") for t in tools)),
+            "local_test_states":dict(tests), "masked_pipeline_failures":masked,
+            "visible_feedback_actions":sum(bool(t.get("visible_feedback")) for t in tools),
+            "official_test_counts":test_counts, "official_flags":flags}
+
+
 def analyze(folder, row):
     jobs = read(folder/"github-jobs.json")["jobs"]
     run = read(folder/"github-run.json")
-    elapsed, minutes, held_min = budget_minutes(jobs)
+    audit = row.get("wave") == "candidate"
+    elapsed, minutes, held_min = budget_minutes(jobs, CANDIDATE_JOBS if audit else JOB_LIMITS)
     inf = folder/"inference-evidence.zip"
     status = json.loads(zip_text(inf, "status.json") or "{}")
-    pred = json.loads(zip_text(folder/"prediction.zip", "prediction.jsonl") or "{}")
+    pred = json.loads(zip_text(folder/("candidate-prediction.zip" if audit else "prediction.zip"), "prediction.jsonl") or "{}")
     outcome = json.loads(zip_text(folder/"evaluation.zip", "evidence/outcome.json") or "{}")
     if any(data and data.get("instance_id") != row["instance"] for data in (status,pred,outcome)):
         raise ValueError("Task identity differs in run evidence")
@@ -151,7 +213,9 @@ def analyze(folder, row):
     unpaired = set(reservations) - {e["call"] for e in settled}
     step = next((s for j in jobs if j["name"] == "inference" for s in j.get("steps", [])
                  if s["name"] == "Run context agent"), {})
-    no_model_step = step.get("conclusion") == "skipped"
+    no_model_step = step.get("conclusion") == "skipped" or audit
+    if audit and (logs or status):
+        raise ValueError("Unexpected model evidence in scoring-only audit")
     if len(reservations) != len([e for e in logs if e["event"] == "reserved"]):
         raise ValueError("Duplicate reservation")
     if len({e["call"] for e in settled}) != len(settled) or any(e["call"] not in reservations for e in settled):
@@ -171,7 +235,7 @@ def analyze(folder, row):
     auxiliary = [e for e in settled if reservations[e["call"]].get("purpose") == "summary"]
     stats = usages(settled)
     sampled = status.get("exit_status")
-    return dict(run=run["id"], head_sha=run["head_sha"], conclusion=run["conclusion"],
+    result = dict(run=run["id"], head_sha=run["head_sha"], conclusion=run["conclusion"],
                 status=outcome.get("official_status","unscored"), failure_reason=outcome.get("failure_reason"),
                 termination=sampled, empty_patch=(not pred["model_patch"]) if pred else None,
                 model_calls=len(reservations) if logs or reconciled or no_model_step else None,
@@ -184,17 +248,32 @@ def analyze(folder, row):
                 estimated_cny=str(cost) if not uncertain and tariff_known else None,
                 held_cny=str(retained), uncertain=uncertain, runner_seconds=elapsed, rounded_job_minutes=minutes,
                 held_minutes=held_min, workflow_seconds=duration(run["created_at"],run["updated_at"]))
+    if audit and pred:
+        patch = pred["model_patch"].encode()
+        if pred["model_name_or_path"] != "runtime-candidate" or hashlib.sha256(patch).hexdigest() != row["source_candidate_sha256"]:
+            raise ValueError("Exported candidate differs from the source checkpoint")
+        target = f"logs/run_evaluation/prediction-{run['id']}-1/runtime-candidate/{row['instance']}/patch.diff"
+        graded = zip_text(folder/"evaluation.zip",target)
+        if graded is None and result["status"] in {"resolved","unresolved"}:
+            raise ValueError("Successful official candidate grading has no applied patch")
+        if graded is not None and graded.encode() != patch:
+            raise ValueError("Official grading used different patch bytes")
+        result["applied_candidate_verified"] = graded is not None
+    return result
 
 
 def finish(row):
-    run = lookup(str(row["run"]), WORKFLOW)
-    if run["display_title"] != title(row["instance"],row["policy"]) or run["head_sha"] != row["sha"]:
+    workflow, label = run_identity(row)
+    run = lookup(str(row["run"]), workflow)
+    if run["head_sha"] != row["sha"]:
         raise RuntimeError("Run identity changed")
     if run["status"] != "completed":
         return False
+    if run["display_title"] != label:
+        raise RuntimeError("Completed run title differs from reservation")
     folder = STORE / str(row["run"])
     if not (folder/"collection.json").is_file() or not read(folder/"collection.json")["complete"]:
-        collect(run, root=STORE, study=True)
+        collect(run, root=STORE, study="candidate" if row["wave"] == "candidate" else True)
     stats = analyze(folder,row)
     row.update(**stats,state="finished")
     return True
@@ -204,7 +283,7 @@ def drive(wave, limit=None):
     STORE.mkdir(parents=True,exist_ok=True)
     with _locked(LEDGER):
         rows = read(LEDGER) if LEDGER.exists() else []
-        sha = review()
+        sha = review(candidate=wave=="candidate")
         group = tasks(wave)
         completed = {(r["instance"],r["policy"]) for r in rows if r["state"] == "finished"}
         if wave == "paired" and not set(tasks("runtime")) <= completed:
@@ -214,6 +293,8 @@ def drive(wave, limit=None):
         if wave == "summary-check" and (not set(tasks("summary")) <= completed or
                                        any(r.get("summary_calls",0) for r in rows if r["wave"] == "summary")):
             raise RuntimeError("Supplement is only for two completed summary arms without a summary call")
+        if wave == "candidate" and not (set(tasks("paired")) | set(tasks("summary"))) <= completed:
+            raise RuntimeError("Run the separate candidate audit after paired and summary arms")
         count = 0
         for instance, policy in group:
             row = next((r for r in rows if (r["instance"],r["policy"]) == (instance,policy)),None)
@@ -225,12 +306,30 @@ def drive(wave, limit=None):
                 if any(r["wave"] == wave and r["sha"] != sha for r in rows):
                     raise RuntimeError("Study wave revision changed")
                 row = reserve(rows,instance,policy,wave,sha)
+                if wave == "candidate":
+                    source = next(r for r in rows if r["instance"]==instance and r["wave"]=="runtime" and r["state"]=="finished")
+                    folder = STORE / str(source["run"])
+                    archive = folder/"inference-evidence.zip"
+                    meta = read(folder/"collection.json")
+                    with archive.open("rb") as stream:
+                        digest = hashlib.file_digest(stream,"sha256").hexdigest()
+                    if (not source["empty_patch"] or not meta["complete"] or meta["identity"]["workflow"]!=WORKFLOW
+                            or meta["identity"]["run_id"]!=source["run"] or digest!=meta["sha256"][archive.name]):
+                        raise ValueError("Invalid source inference archive for candidate audit")
+                    state = json.loads(zip_text(archive,"checkpoint.json"))["state"]
+                    entry = state.get("candidate") or {}
+                    if (state.get("pending_action") or state.get("termination",{}).get("capture")!="current" or
+                            not entry.get("patch") or hashlib.sha256(entry["patch"].encode()).hexdigest()!=entry.get("sha256")):
+                        raise ValueError("Source has no exportable terminal candidate")
+                    row.update(source_run=source["run"],source_candidate_sha256=entry["sha256"])
                 if find_run(row):
                     raise RuntimeError("A run exists without its local reservation")
                 save(LEDGER,rows)  # Uncertain dispatch outcomes may only be discovered, never resent.
-                proc = subprocess.run(["gh","workflow","run","context-study.yml","-R",REPO,"--ref","main",
-                                       "-f",f"instance={instance}","-f",f"policy={policy}",
-                                       "-f",f"budget={TASK_BUDGET}","-f",f"ticket={row['ticket']}"],
+                workflow, _ = run_identity(row)
+                args = (["-f",f"source_run={row['source_run']}"] if wave=="candidate" else
+                        ["-f",f"instance={instance}","-f",f"policy={policy}",
+                         "-f",f"budget={TASK_BUDGET}","-f",f"ticket={row['ticket']}"])
+                proc = subprocess.run(["gh","workflow","run",Path(workflow).name,"-R",REPO,"--ref","main",*args],
                                       capture_output=True,text=True,timeout=90)
                 match = re.search(r"/actions/runs/(\d+)\b",proc.stdout)
                 if match and proc.returncode == 0:
@@ -259,6 +358,9 @@ def drive(wave, limit=None):
 
 def report():
     rows = read(LEDGER)
+    for row in rows:
+        if row["state"] == "finished":
+            row.update(diagnostics(STORE / str(row["run"]), row["instance"]))
     pairs = {}
     for row in rows:
         if row["wave"] == "paired":
@@ -268,12 +370,42 @@ def report():
         a,b = arms.get("full",{}),arms.get("mask",{})
         scored = {"resolved","unresolved","empty_patch"}
         valid = a.get("status") in scored and b.get("status") in scored
-        compared.append({"instance":instance,"full":a.get("status"),"mask":b.get("status"),
+        comparison = {"instance":instance,"full":a.get("status"),"mask":b.get("status"),
                          "mask_minus_full_resolved":int(b["status"]=="resolved")-int(a["status"]=="resolved") if valid else None,
                          "mask_minus_full_cny":str(Decimal(b["estimated_cny"])-Decimal(a["estimated_cny"]))
-                         if a.get("estimated_cny") is not None and b.get("estimated_cny") is not None else None})
+                         if a.get("estimated_cny") is not None and b.get("estimated_cny") is not None else None}
+        if a.get("state") == b.get("state") == "finished":
+            for key in ("cache_hit_rate","peak_prompt","model_calls","tool_calls","runner_seconds"):
+                comparison["mask_minus_full_"+key] = b[key]-a[key] if a[key] is not None and b[key] is not None else None
+            if not (a["uncertain"] or b["uncertain"]):
+                comparison["mask_minus_full_usage"] = {k:b["usage"][k]-a["usage"][k] for k in a["usage"]}
+        compared.append(comparison)
     cash, minutes = available(rows)
-    result = dict(rows=rows,paired=compared,remaining_reservation_cny=str(cash),remaining_reservation_minutes=minutes)
+    grouped = {}
+    for row in rows:
+        grouped.setdefault(row["wave"]+"/"+row["policy"], []).append(row)
+    groups = {}
+    for name, group in grouped.items():
+        finished = [r for r in group if r["state"] == "finished"]
+        outcomes = Counter(r["status"] for r in finished)
+        known = [Decimal(r["estimated_cny"]) for r in finished if r["estimated_cny"] is not None]
+        counts = Counter()
+        for r in finished:
+            counts.update(r["usage"])
+        groups[name] = {
+            "dispatched":len(group), "finished":len(finished), "outcomes":dict(outcomes),
+            "resolved_per_dispatched":outcomes["resolved"] / len(group),
+            "model_empty_submissions":sum(r["empty_patch"] is True for r in finished),
+            "termination_counts":dict(Counter(r["termination"] or "unknown" for r in finished)),
+            "usage":dict(counts), "cache_hit_rate":counts["prompt_cache_hit_tokens"]/counts["prompt_tokens"] if counts["prompt_tokens"] else None,
+            "known_estimated_cny":str(sum(known, Decimal(0))), "complete_cost_runs":len(known),
+            "model_calls":sum(r["model_calls"] or 0 for r in finished), "summary_calls":sum(r["summary_calls"] for r in finished),
+            "tool_calls":sum(r["tool_calls"] or 0 for r in finished), "peak_prompt":max((r["peak_prompt"] or 0 for r in finished),default=None),
+            "workflow_seconds":sum(r["workflow_seconds"] for r in finished),
+            "runner_seconds":sum(r["runner_seconds"] for r in finished),
+            "rounded_job_minutes":sum(r["rounded_job_minutes"] for r in finished),
+        }
+    result = dict(rows=rows,paired=compared,groups=groups,remaining_reservation_cny=str(cash),remaining_reservation_minutes=minutes)
     save(STORE/"results.json",result)
     print(STORE/"results.json")
 
@@ -283,7 +415,7 @@ def main():
     cmds=p.add_subparsers(dest="command",required=True)
     cmds.add_parser("report")
     d=cmds.add_parser("drive")
-    d.add_argument("wave",choices=("runtime","paired","summary","summary-check"))
+    d.add_argument("wave",choices=("runtime","paired","summary","summary-check","candidate"))
     d.add_argument("--limit",type=int)
     args=p.parse_args()
     if args.command=="drive":
