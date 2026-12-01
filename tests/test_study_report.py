@@ -1,7 +1,8 @@
 from decimal import Decimal
 import unittest
+from unittest.mock import patch
 
-from scripts.study_report import group_counts, render, trace_cost, transitions
+from scripts.study_report import group_counts, render, rescore_section, trace_cost, transitions, STORE
 
 
 class ReportTests(unittest.TestCase):
@@ -12,7 +13,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(transitions([(empty,solved),(solved,empty),(solved,infra),(None,None)]),
                          [1,1,0,0,2])
         group = group_counts([empty,solved,infra,{"state":"dispatch_intent"}],10)
-        self.assertEqual(group,[10,4,3,2,"1/4 (25.0%)","1/2 (50.0%)",1,1,1])
+        self.assertEqual(group,[10,4,3,2,"1/10 (10.0%)","1/4 (25.0%)","1/2 (50.0%)",1,1,1])
 
     def test_paid_summarization_reconciliation(self):
         row = {"run":1,"settled_calls":2,"estimated_cny":"0.00008"}
@@ -45,3 +46,17 @@ class ReportTests(unittest.TestCase):
         audit["model_calls"] = 1
         with self.assertRaisesRegex(ValueError,"model usage"):
             render(results,{"runs":[]},baseline,["old"],["newA","newB"])
+
+    def test_two_sided_environment_sensitivity_requires_verified_original_and_clean_probe(self):
+        case = "psf__requests-3362"
+        cells = {}
+        for idx,policy in enumerate(("full","mask")):
+            cells[("paired",case,policy)] = dict(state="finished",run=idx+1,status="unresolved")
+            cells[("requests-regrade",case,policy+"-regrade")] = dict(
+                state="finished",head_sha="same",run=idx+11,source_run=idx+1,source_policy=policy,status="resolved",
+                model_calls=0,estimated_cny="0",usage={},held_minutes=3,applied_prediction_verified=True)
+        with patch("scripts.study_report.clean_requests_probe",side_effect=[True,False]):
+            self.assertNotIn("替换同一题环境后的解决","\n".join(rescore_section(cells,[case],STORE)))
+        with patch("scripts.study_report.clean_requests_probe",return_value=True):
+            output = "\n".join(rescore_section(cells,[case],STORE))
+        self.assertEqual(output.count("0/1 (0.0%) | 1/1 (100.0%)"),2)

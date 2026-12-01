@@ -105,3 +105,42 @@ class Scheduling(unittest.TestCase):
             with ZipFile(folder/"inference-evidence.zip","w") as archive:
                 archive.writestr("model_calls.jsonl",json.dumps({"call":1,"event":"reserved"}))
             self.assertTrue(study.analyze(folder,{"instance":"fixture"})["uncertain"])
+
+    def test_rescore_verifies_original_arm_selection_and_preserves_pair_capacity(self):
+        rows = [finished(held_cny="8",held_minutes=282)]
+        row = study.reserve(rows,study.REQUESTS_CASE,"full-regrade","requests-regrade","a")
+        self.assertEqual((row["held_minutes"],row["held_cny"]),(9,"0"))
+        with self.assertRaises(RuntimeError):
+            study.reserve([finished(held_cny="8",held_minutes=283)],study.REQUESTS_CASE,
+                          "mask-regrade","requests-regrade","a")
+        patch_bytes = b"original patch\n"
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            original = root/"12"
+            original.mkdir()
+            archive = original/"prediction.zip"
+            with ZipFile(archive,"w") as z:
+                z.writestr("prediction.jsonl",json.dumps(dict(instance_id=study.REQUESTS_CASE,
+                           model_name_or_path="deepseek-flash",model_patch=patch_bytes.decode())))
+            source = finished(instance=study.REQUESTS_CASE,policy="full",wave="paired",sha="source",run=12)
+            study.save(original/"collection.json",dict(complete=True,identity=dict(repo=study.REPO,run_id=12,workflow=study.WORKFLOW,
+                       head_sha="source",attempt=1),sha256={archive.name:hashlib.sha256(archive.read_bytes()).hexdigest()}))
+            row.update(study.rescore_source(row,source,root))
+            with self.assertRaises(ValueError):
+                study.rescore_source(row,dict(source,policy="mask"),root)
+            self.assertEqual(study.run_identity(row),(study.RESCORE_WORKFLOW,"rescore/12"))
+            destination = root/"14"
+            destination.mkdir()
+            for run_id, graded, valid in [(12,patch_bytes,True),(11,patch_bytes,False),(12,b"changed",False)]:
+                with ZipFile(destination/"job-logs.zip","w") as z:
+                    z.writestr("evaluation/3_Run actions_download-artifact@"+"a"*40+".txt",
+                               f"timeZ   name: prediction\ntimeZ   run-id: {run_id}\n")
+                with ZipFile(destination/"evaluation.zip","w") as z:
+                    z.writestr(f"logs/run_evaluation/prediction-14-1/deepseek-flash/{study.REQUESTS_CASE}/patch.diff",graded)
+                result = {"run":14,"status":"unresolved"}
+                if valid:
+                    study.verify_rescore(destination,row,result)
+                    self.assertTrue(result["applied_prediction_verified"])
+                else:
+                    with self.assertRaises(ValueError):
+                        study.verify_rescore(destination,row,result)

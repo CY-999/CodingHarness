@@ -4,6 +4,9 @@ from collections import Counter
 from decimal import Decimal
 import json
 from pathlib import Path
+import re
+from statistics import median
+from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 STORE = ROOT / "artifacts/context-study"
@@ -56,7 +59,7 @@ def group_counts(rows, planned):
     done = [r for r in rows if r["state"] == "finished"]
     counts = Counter(r["status"] for r in done)
     scored = sum(counts[k] for k in OFFICIAL)
-    return [planned, len(rows), len(done), scored, rate(counts["resolved"],len(rows)),
+    return [planned, len(rows), len(done), scored, rate(counts["resolved"],planned),rate(counts["resolved"],len(rows)),
             rate(counts["resolved"],scored), counts["empty_patch"], counts["infra_failure"], len(done)-scored]
 
 
@@ -92,10 +95,124 @@ def frozen_rows(original, previous):
     return result
 
 
-def render(result, traces, baseline, previous, new):
+def clean_requests_probe(folder, instance):
+    archive = folder/"evaluation.zip"
+    if not archive.is_file():
+        return False
+    with ZipFile(archive) as z:
+        files = z.namelist()
+        outputs = [p for p in files if p.endswith(f"/{instance}/test_output.txt")]
+        if "evidence/requests-environment.log" not in files or len(outputs)!=1:
+            return False
+        probe = z.read("evidence/requests-environment.log").decode("utf8","replace")
+        log = z.read(outputs[0]).decode("utf8","replace")
+        return ("Verified isolated TCP timeout" in probe and not re.search(
+            r"recursive dependency involving fixture|fixture '[^']+' not found|^ERROR tests/|"
+            r"^FAILED [^\n]*::test_https_warnings\b",log,re.M))
+
+
+def context_behavior(traces):
+    """Keep episode-level endpoints separate from pooled message sizes and action counts."""
+    rows = []
+    for group,label in LABELS.items():
+        wave,policy = group.split("/")
+        runs = [r for r in traces["runs"] if (r.get("wave"),r.get("policy"),r.get("integrity")) ==
+                (wave,policy,"verified")]
+        if not runs:
+            continue
+        starts, ends, peaks, roles = [], [], [], Counter()
+        commands, same, reads, changed, long_logs = 0,0,0,0,0
+        selected, original, common, all_messages = 0,0,0,0
+        for run in runs:
+            prim = [r["input_tokens"] for r in run["rounds"] if r["purpose"]=="agent" and "input_tokens" in r]
+            if prim:
+                starts.append(prim[0])
+                ends.append(prim[-1])
+                peaks.append(max(prim))
+            roles.update(run["proxy_roles_sent_all"])
+            for item in run["rounds"]:
+                sent = sum(item["input_roles_proxy"].values())
+                all_messages += sent
+                common += item["previous_complete_prefix_proxy"]
+                if item["purpose"] == "agent" and "canonical_roles_proxy" in item:
+                    selected += sent
+                    original += sum(item["canonical_roles_proxy"].values())
+            actions = run["tools"]
+            repeats = actions["exact_command_repeats"]
+            commands += len(repeats)
+            same += sum(r["same_rendered_output"] is True for r in repeats)
+            reads += len(actions["literal_file_revisits"])
+            changed += sum(bool(r["intervening_possible_write"]) for r in actions["literal_file_revisits"])
+            long_logs += len(actions["long_rendered_test_logs"])
+        sizes = " / ".join(f"{roles[k]/roles.total():.1%}" for k in ("system","user","assistant","tool")) if roles.total() else "—"
+        lengths = " / ".join(f"{median(v):,.0f}" for v in (starts,ends,peaks)) if starts else "—"
+        rows.append([label,len(runs),lengths,sizes,f"{selected/original:.1%}" if original else "—",
+                     f"{common/all_messages:.1%}" if all_messages else "—",commands,same,reads,changed,long_logs])
+    if not rows:
+        return []
+    return ["## 上下文增长与重复观测",
+            table(["组别","核验轨迹","每题首轮 / 末轮 / 峰值输入中位数",
+                   "system / user / assistant / tool 占比","主调用选择后 / 同轨迹完整历史","相邻请求完整共同前缀占比",
+                   "命令原样重复","其中反馈原样重复",
+                   "文件路径再访","其中间隔可能写入","至少 2 KiB 的测试反馈"],rows),
+            "首末轮与峰值采用服务端报告的主模型输入 Token。角色占比按各次实际请求的消息累加，用固定代理分词器估计，包含摘要请求，不计工具 schema。"
+            "同轨迹比例固定实际动作序列，按主调用消息的代理 Token 加权。完整前缀比包括辅助调用，工具定义改变时计零。服务端的真实命中见用量表。"
+            "文件路径再访可包含不同范围的读取。期间的写入依据命令文本识别。重新验证修改与读取新行都有可能产生重复计数。"]
+
+
+def action_divergence(traces):
+    pairs = traces.get("paired_paths", [])
+    if not pairs:
+        return []
+    return ["## 两臂何时开始分歧",
+            table(["实例","首请求字节相同","首次命令批文本不同的轮次","首次真正屏蔽旧观测的请求"],
+                  [[p["instance"],p["same_initial_request"],p["first_different_command_batch"],
+                    p["first_masked_request"]] for p in pairs]),
+            "比较同一实例的完整 HTTP 请求体哈希与按顺序拼成的工具命令批哈希。首批不同可以只是命令写法不同。"
+            "若早于屏蔽触发，之后的解题和费用差异同时包含两条独立采样路径的影响。"]
+
+
+def rescore_section(cells,new,store):
+    case = "psf__requests-3362"
+    entries, corrected = [], {}
+    for policy in ("full","mask"):
+        r = cells.get(("requests-regrade",case,policy+"-regrade"))
+        if r is None:
+            continue
+        source = cells.get(("paired",case,policy))
+        if not source or source["state"]!="finished" or str(source["run"])!=str(r["source_run"]) or r["source_policy"]!=policy:
+            raise ValueError("Unmatched paired source for supplementary scoring")
+        if r["state"]=="finished" and (r["model_calls"] or Decimal(r["estimated_cny"])!=0 or any(r["usage"].values())):
+            raise ValueError("Paired regrading has unexpected paid model calls")
+        valid = (r["state"]=="finished" and r["status"] in OFFICIAL and r.get("applied_prediction_verified")
+                 and clean_requests_probe(store/str(r["run"]),case))
+        if valid:
+            corrected[policy] = r
+        entries.append([policy,score(source),score(r),r.get("applied_prediction_verified"),bool(valid),
+                        r.get("runner_seconds"),r.get("rounded_job_minutes"),r["held_minutes"]])
+    if not entries:
+        return []
+    sections = ["## Requests 原预测的环境敏感性复验",table(["条件","初评","复评","补丁字节核验","探针及环境检查",
+                                                        "Runner 秒","逐作业进位分","预算占用分"],entries)]
+    if (len(corrected)==2 and corrected["full"]["head_sha"]==corrected["mask"]["head_sha"]):
+        arm_counts = []
+        for policy,r in corrected.items():
+            rows = [cells.get(("paired",i,policy)) for i in new]
+            old = sum(1 for x in rows if x and x.get("status")=="resolved")
+            adjusted = old - int(cells["paired",case,policy]["status"]=="resolved") + int(r["status"]=="resolved")
+            arm_counts.append([policy,rate(old,len(new)),rate(adjusted,len(new))])
+        sections += [table(["条件","初评解决/预定","替换同一题环境后的解决/预定"],arm_counts)]
+    else:
+        sections += ["两臂尚未同时满足同一评分版本、同补丁、真实夹具探针成功及无残余已知环境错误条件，未计算替换后的组解决率。"]
+    return sections
+
+
+def render(result, traces, baseline, previous, new, store=STORE):
     cases = {("runtime",i,"full") for i in previous} | {("paired",i,p) for i in new for p in ("full","mask")}
     cases |= {("summary",i,"summary") for i in new[:2]} | {("summary-check",previous[0],"summary")}
     cases.add(("candidate",previous[0],"runtime-candidate"))
+    if "psf__requests-3362" in new:
+        cases |= {("requests-regrade","psf__requests-3362",p+"-regrade") for p in ("full","mask")}
     cells = {}
     for row in result["rows"]:
         key = row["wave"], row["instance"], row["policy"]
@@ -105,7 +222,7 @@ def render(result, traces, baseline, previous, new):
     by_run = {str(t["run"]):t for t in traces["runs"]}
     old = frozen_rows(baseline,previous)
     sections = ["# 上下文实验逐题计量",
-                "仅计当前冻结的探索性开发样本。链接指向各次私库运行。原始基线来自历史运行；同一新增题的 Full、Mask 共享本次 Runtime 与验收环境。"]
+                "仅计当前冻结的探索性开发样本。链接指向各次私库运行。原始基线来自历史运行。同一新增题的 Full、Mask 共享本次 Runtime 与验收环境。"]
     base_pairs = [(old[i],cells.get(("runtime",i,"full"))) for i in previous]
     new_pairs = [(cells.get(("paired",i,"full")),cells.get(("paired",i,"mask"))) for i in new]
     base_table = []
@@ -130,13 +247,24 @@ def render(result, traces, baseline, previous, new):
                                         "Mask − Full 输入 Token","Mask − Full ¥"],paired)]
     comparison = [["历史基线 → Reliable Full",*transitions(base_pairs)],["Full → Mask",*transitions(new_pairs)]]
     if any(k[0]=="summary" for k in cells):
-        comparison.append(["Full → Summary",*transitions([(cells.get(("paired",i,"full")),
-                                                           cells.get(("summary",i,"summary"))) for i in new[:2]])])
+        matched = []
+        for i in new[:2]:
+            full = cells.get(("paired",i,"full"))
+            summary = cells.get(("summary",i,"summary"))
+            if i == "psf__requests-3362" and summary:
+                full = cells.get(("requests-regrade",i,"full-regrade"))
+                if not (full and full.get("applied_prediction_verified") and
+                        all(clean_requests_probe(store/str(r["run"]),i) for r in (full,summary))):
+                    full = None
+            matched.append((full,summary))
+        comparison.append(["同评分环境 Full → Summary",*transitions(matched)])
     if any(k[0]=="summary-check" for k in cells):
         comparison.append(["旧题 Full → Summary",*transitions([(cells.get(("runtime",previous[0],"full")),
                                                                 cells.get(("summary-check",previous[0],"summary")))])])
     sections += ["## 解决状态转移", table(["对照","未解决→解决","解决→未解决","均解决","均未解决","无完整可判配对"],comparison),
                  "empty_patch 计为可判定的未解决，官方跳过其测试。基础设施失败、缺失评分及未派发的臂列入不可判配对。"]
+    if any(k[0]=="summary" for k in cells):
+        sections.append("Requests 摘要行使用补充夹具。只在其评分环境和原 Full 补丁的复验均通过环境核验时，才将两者计入 Full → Summary 转换。")
     outcomes, resources, individual, signals = [], [], [], []
     for group,label in LABELS.items():
         wave,policy = group.split("/")
@@ -183,13 +311,13 @@ def render(result, traces, baseline, previous, new):
         signals.append([label,", ".join(f"{k}={v}" for k,v in sorted(term.items())),
                         ", ".join(f"{k}={v}" for k,v in sorted(trace_states.items())),changed,
                         f"{missing}/{linked}" if linked else "—", masked_failures])
-    sections += ["## 结果分母",table(["组别","预定","派发记录","已结束","可判","解决/派发","解决/可判","空补丁","基础设施失败","已结束但不可判"],outcomes),
-                 "派发记录包括尚待对账的意图。基础设施失败包含在最后一列；任一工作流的 success 仅表示作业成功结束。",
+    sections += ["## 结果分母",table(["组别","预定","派发记录","已结束","可判","确认解决/预定","解决/派发","解决/可判","空补丁","基础设施失败","已结束但不可判"],outcomes),
+                 "派发记录包括尚待对账的意图。基础设施失败包含在最后一列。任一工作流的 success 仅表示作业成功结束。",
                  "## 真实用量",table(["组别","总输入 / 输出 Token","含摘要输入 / 输出","缓存命中","总费用 ¥","统一峰价等值 ¥","主模型 ¥","摘要 ¥","摘要延迟秒","Runner 秒","逐作业进位分","预算占用分"],resources),
                  "费用按服务端用量和时段计算，完整计价未知记为 —。峰价等值统一按每百万命中、未命中与输出 Token 的 0.04、2、8 元换算，可区分时段折扣和策略开销。摘要占总用量的一部分。Runner 秒取作业起止时长，逐作业进位是账单估计，预算占用另含安全余量及未完成预留。",
                  "## 每次运行",table(["实例","条件","官方结果","终止","输入 / 输出","单轮输入峰值","缓存命中","请求/含摘要/工具","费用 ¥","端到端秒","Runner 秒"],individual),
                  "## 轨迹诊断计数",table(["组别","终止状态","轨迹核验","实际改变发送历史的运行","后续动作引用在视图缺失/已关联","外层成功但管道阶段失败"],signals),
-                 "引用依据路径、符号等字面关联；轨迹计数限于通过核验的请求视图。关联缺失无法单独证明该信息在后续决策中具有因果作用。",
+                 "引用依据路径、符号等字面关联。轨迹计数限于通过核验的请求视图。关联缺失无法单独证明该信息在后续决策中具有因果作用。",
                  f'阶段保守剩余额度 ¥{result["remaining_reservation_cny"]}，Runner {result["remaining_reservation_minutes"]} 分钟。']
     audit = cells.get(("candidate",previous[0],"runtime-candidate"))
     if audit:
@@ -203,7 +331,10 @@ def render(result, traces, baseline, previous, new):
                      table(["实例","原始主动提交","候选评分","字节与源一致","Runner 秒","逐作业进位分","预算占用分"],
                            [[previous[0], score(source), score(audit),audit.get("applied_candidate_verified"),
                              audit.get("runner_seconds"),audit.get("rounded_job_minutes"),audit["held_minutes"]]]),
-                     "候选评分使用原始运行的终态工作区。原模型主动提交的评分保持在原组；候选单列，不进入解决率分母或模型用量组。"]
+                     "候选评分使用原始运行的终态工作区。原模型主动提交的评分保持在原组。候选单列，不进入解决率分母或模型用量组。"]
+    sections += context_behavior(traces)
+    sections += action_divergence(traces)
+    sections += rescore_section(cells,new,store)
     finished = [r for r in cells.values() if r["state"]=="finished"]
     sections += ["## 阶段资源总计",
                  table(["已结束作业组","已结算费用 ¥","Runner 秒","逐作业进位分","预算占用分（含待对账）"],
@@ -222,7 +353,7 @@ def main():
     prev = [t["instance_id"] for t in load(ROOT/"experiments/tasks.json")["tasks"] if t["role"]=="development"]
     new = [t["instance_id"] for t in load(ROOT/"experiments/context-tasks.json")["tasks"]]
     text = render(load(args.store/"results.json"),load(args.store/"trace-diagnosis.json"),
-                  load(ROOT/"artifacts/baseline-analysis.json"),prev,new)
+                  load(ROOT/"artifacts/baseline-analysis.json"),prev,new,args.store)
     args.out.parent.mkdir(parents=True,exist_ok=True)
     with args.out.open("x",encoding="utf8") as f:
         f.write(text)

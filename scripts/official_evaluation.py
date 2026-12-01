@@ -7,13 +7,34 @@ import runpy
 import tarfile
 from unittest.mock import patch
 
-from docker.models.containers import ContainerCollection
+from docker.models.containers import Container, ContainerCollection
 
 
 def main():
     # 5.0.2 requests SYS_ADMIN for browser benchmarks. The pinned Python Lite
     # tasks do not need it. Leave test scripts, patch handling and grading alone.
     create_container = ContainerCollection.create
+    start_container = Container.start
+    diagnostic = os.environ.get("EVAL_REQUESTS_SENSITIVITY") == "true"
+    waiting = set()
+
+    def start_with_fixture(container, *args, **kwargs):
+        result = start_container(container, *args, **kwargs)
+        if container.id in waiting:
+            waiting.remove(container.id)
+            # Leave fixture setup under the user selected by SWE-bench for this image.
+            # An empty Config.User has Docker's image-default semantics.
+            container.reload()
+            if container.attrs["HostConfig"].get("Dns") != ["127.0.0.1"]:
+                raise RuntimeError("Unexpected DNS upstream in Requests evaluation")
+            eval_user = container.attrs["Config"].get("User") or ""
+            rc, output = container.exec_run(["/usr/bin/timeout","-k","3s","150s",
+                "/opt/miniconda3/envs/testbed/bin/python","/tmp/requests-fixture-probe.py","install"],
+                workdir="/tmp", user=eval_user)
+            Path("evidence/requests-environment.log").write_bytes(output)
+            if rc:
+                raise RuntimeError("Offline Requests test environment probe failed")
+        return result
 
     def create_offline(collection, image, **options):
         permitted = {"name", "user", "detach", "command", "cap_add"}
@@ -21,13 +42,27 @@ def main():
             raise ValueError("Unexpected evaluation container configuration")
         options.pop("cap_add", None)
         network = os.environ.get("EVAL_HTTP_NETWORK") or "none"
+        if diagnostic and (os.environ["INSTANCE"] != "psf__requests-3362" or network=="none"):
+            raise ValueError("Requests sensitivity needs an isolated evaluation network")
         if network != "none":
-            expected = "http-test-prediction-{}-{}".format(os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"])
-            if os.environ["INSTANCE"] != "psf__requests-863" or network != expected:
+            prefix = "requests-fixture" if diagnostic else "http-test"
+            expected = "{}-prediction-{}-{}".format(prefix,os.environ["GITHUB_RUN_ID"],os.environ["GITHUB_RUN_ATTEMPT"])
+            if network != expected or (not diagnostic and os.environ["INSTANCE"] != "psf__requests-863"):
                 raise ValueError("Unexpected evaluation service network")
             config = collection.client.networks.get(network).attrs
             if not config["Internal"] or config["Options"].get("com.docker.network.bridge.gateway_mode_ipv4") != "isolated":
                 raise ValueError("Evaluation service bridge must be isolated")
+            if diagnostic:
+                cfg, = config["IPAM"]["Config"]
+                if (cfg["Subnet"]!="10.255.254.0/23" or cfg["IPRange"]!="10.255.254.128/28"
+                        or cfg.get("AuxiliaryAddresses",{}).get("deadline-target")!="10.255.255.1"
+                        or config["Driver"]!="bridge" or config.get("EnableIPv6") or config.get("Containers")):
+                    raise ValueError("Unexpected timeout probe network")
+                options["environment"] = {"PYTHONPATH":"/tmp/requests-fixtures"}
+                # Docker's embedded resolver on a user-defined bridge may appear as
+                # 127.0.0.11; restrict every configured DNS upstream to the container.
+                options["dns"] = ["127.0.0.1"]
+                options["dns_opt"] = ["timeout:1", "attempts:1"]
         wheelhouse = os.environ.get("EVAL_WHEELHOUSE")
         if wheelhouse:
             wheelhouse_tasks = {"pytest-dev__pytest-5103", "pytest-dev__pytest-8906",
@@ -37,6 +72,14 @@ def main():
             options["environment"] = {"PIP_NO_INDEX": "1", "PIP_FIND_LINKS": "/tmp/codingharness-wheels"}
         container = create_container(collection, image, **options, network_mode=network,
                                      privileged=False, security_opt=["no-new-privileges"])
+        if diagnostic:
+            from requests_fixture import supply
+            try:
+                supply(container)
+                waiting.add(container.id)
+            except Exception:
+                container.remove(force=True)
+                raise
         if wheelhouse:
             try:
                 body = io.BytesIO()
@@ -53,7 +96,7 @@ def main():
                 raise
         return container
 
-    with patch.object(ContainerCollection, "create", create_offline):
+    with patch.object(ContainerCollection, "create", create_offline), patch.object(Container, "start", start_with_fixture):
         runpy.run_module("swebench.harness.run_evaluation", run_name="__main__")
 
 

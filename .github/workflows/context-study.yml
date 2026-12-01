@@ -92,6 +92,8 @@ jobs:
           name: prediction
           path: prediction
       - name: Score agent submission in a fresh environment
+        env:
+          EVAL_REQUESTS_SENSITIVITY: ${{ inputs.instance == 'psf__requests-3362' && inputs.policy == 'summary' && 'true' || 'false' }}
         run: bash scripts/evaluate.sh "$INSTANCE" prediction/prediction.jsonl
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()

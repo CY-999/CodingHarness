@@ -135,6 +135,7 @@ def analyze(archive_path, policy, tokenizer):
         prior.append((schema,keys))
         event = settled.get(n)
         rounds.append(item)
+        item["wire_sha256"] = reservation["wire_sha256"]
         if not event:
             warnings.append(f"request {n} has no verified settlement")
             continue
@@ -177,6 +178,8 @@ def analyze(archive_path, policy, tokenizer):
         if earliest_changed is None and sent != canonical:
             earliest_changed = n
         next_cmd = " ".join(a["command"] for a in response["extra"].get("actions",[]))
+        item["action_batch_sha256"] = hashlib.sha256(compact(
+            [a["command"] for a in response["extra"].get("actions", [])])).hexdigest()
         wanted = references(next_cmd)
         old_tools = {m["tool_call_id"]:m["content"] for m in canonical if m["role"]=="tool"}
         new_tools = {m["tool_call_id"]:m["content"] for m in sent if m["role"]=="tool"}
@@ -204,6 +207,9 @@ def analyze(archive_path, policy, tokenizer):
     sums = [r for r in rounds if r["purpose"]=="summary" and "input_tokens" in r]
     known = [r for r in sums if r["estimated_cny"] is not None]
     return {"integrity":"verified" if not warnings else "partial", "warnings":warnings,
+            "returned_models":sorted({e["response_model"] for e in settled.values() if e.get("response_model")}),
+            "provider_fingerprints":sorted({e["system_fingerprint"] for e in settled.values()
+                                            if e.get("system_fingerprint")}),
             "tokenizer_sha256":tokenizer.digest, "wire_hashes_verified":len(views),
             "first_changed_agent_call":earliest_changed, "proxy_roles_sent_all":dict(role_totals),
             "proxy_roles_canonical_agent":dict(canonical_totals), "linked_evidence":dict(signals),
@@ -212,6 +218,27 @@ def analyze(archive_path, policy, tokenizer):
                              "latency_s":round(sum(r["latency_s"] for r in sums),3),
                              "known_cny":str(sum((Decimal(r["estimated_cny"]) for r in known),Decimal(0))),
                              "known_cost_count":len(known)}, "tools":observations,"rounds":rounds}
+
+
+def paired_paths(results):
+    """Compare commands verbatim before treatment. Different text need not imply different intent."""
+    rows = {(r["instance"], r["policy"]): r for r in results if r["wave"] == "paired"}
+    comparisons = []
+    for (instance, arm), full in rows.items():
+        mask = rows.get((instance, "mask"))
+        if arm != "full" or not mask or not all(r.get("integrity") == "verified" for r in (full, mask)):
+            continue
+        a, b = full["rounds"], mask["rounds"]
+        if not a or not b:
+            continue
+        first_difference = next((i for i, (x,y) in enumerate(zip(a,b),1)
+                                 if x.get("action_batch_sha256") != y.get("action_batch_sha256")), None)
+        treatment = mask["first_changed_agent_call"]
+        comparisons.append({"instance": instance, "same_initial_request": a[0]["wire_sha256"] == b[0]["wire_sha256"],
+                            "common_length": min(len(a),len(b)), "first_different_command_batch": first_difference,
+                            "first_masked_request": treatment, "diverged_before_mask": (
+                                first_difference < treatment if first_difference and treatment else None)})
+    return comparisons
 
 
 def main():
@@ -224,7 +251,9 @@ def main():
         item = {k:row.get(k) for k in ("wave","instance","policy","run","state","status","termination")}
         folder = args.store/str(row.get("run"))
         file = folder/"inference-evidence.zip"
-        if file.is_file() and row["state"] == "finished":
+        if row["wave"] in {"requests-regrade", "candidate"}:
+            item["integrity"] = "score-only; no model request expected"
+        elif file.is_file() and row["state"] == "finished":
             try:
                 item.update(analyze(file,row["policy"],tokenizer))
             except (ValueError,KeyError,TypeError,OSError,EOFError,BadZipFile) as e:
@@ -235,7 +264,7 @@ def main():
     save(args.store/"trace-diagnosis.json",{"method":"Role sizes and common complete-message prefixes use a proxy encoder. "
         "References link future command literals with canonical observations. Visible references can also be retained "
         "elsewhere. Possible writes and repeated outputs are heuristic signals, not proof of redundancy or causation.",
-        "runs":results})
+        "runs":results, "paired_paths":paired_paths(results)})
     print(dict(Counter(r["integrity"] for r in results)))
 
 

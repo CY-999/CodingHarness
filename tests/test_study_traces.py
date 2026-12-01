@@ -8,10 +8,24 @@ from zipfile import ZipFile
 
 from harness.replay import ProxyTokenizer
 from scripts.deepseek_model import compact
-from scripts.study_traces import analyze
+from scripts.study_traces import analyze, paired_paths
 
 
 class StudyTraceTests(unittest.TestCase):
+    def test_divergence_can_precede_masking(self):
+        base = dict(wave="paired", instance="fixture", integrity="verified")
+        def arm(policy, commands, changed):
+            return dict(base, policy=policy, first_changed_agent_call=changed, rounds=[
+                {"wire_sha256": "initial" if i == 0 else "later", "action_batch_sha256": cmd}
+                for i, cmd in enumerate(commands)])
+        full = arm("full", ["a", "b", "c"], None)
+        mask = arm("mask", ["a", "x", "c"], 3)
+        result, = paired_paths([full, mask])
+        self.assertTrue(result["same_initial_request"] and result["diverged_before_mask"])
+        self.assertEqual(result["first_different_command_batch"], 2)
+        mask["first_changed_agent_call"] = None
+        self.assertIsNone(paired_paths([full, mask])[0]["diverged_before_mask"])
+
     def test_archived_wire_and_billed_usage_join(self):
         prompt = [{"role":"user","content":"Investigate example.py"}]
         payload = {"messages":prompt,"tools":[{"type":"function"}]}

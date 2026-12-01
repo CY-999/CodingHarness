@@ -111,7 +111,7 @@ def collect(run, root=ROOT / "artifacts", *, source_id=None, study=False):
     manifest = folder / "collection.json"
     workflow = GRADE_WORKFLOW if source_id is not None else WORKFLOW
     if study:
-        workflow = ".github/workflows/context-candidate.yml" if study == "candidate" else ".github/workflows/context-study.yml"
+        workflow = {"candidate":".github/workflows/context-candidate.yml","requests-regrade":".github/workflows/context-rescore.yml"}.get(study, ".github/workflows/context-study.yml")
         if source_id is not None or run["path"] != workflow:
             raise ValueError("Unexpected study archive source")
     identity = {"repo": REPO, "run_id": rid, "workflow": workflow, "head_sha": run["head_sha"], "attempt": 1}
@@ -177,7 +177,8 @@ def collect(run, root=ROOT / "artifacts", *, source_id=None, study=False):
         names = {a["name"] for a in artifacts}
         allowed = {"evaluation"} if source_id is not None else NAMES
         if study:
-            allowed = {"candidate-prediction", "evaluation"} if study == "candidate" else {"inference-evidence", "prediction", "evaluation"}
+            allowed = {"candidate":{"candidate-prediction", "evaluation"}, "requests-regrade":{"evaluation"}}.get(
+                study, {"inference-evidence", "prediction", "evaluation"})
         if (len(artifacts) != listing["total_count"] or len(names) != len(artifacts) or not names <= allowed
                 or run["conclusion"] == "success" and names != allowed):
             raise ValueError("Unexpected or incomplete artifact inventory")

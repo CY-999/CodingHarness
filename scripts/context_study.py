@@ -25,6 +25,10 @@ RUNNER_CAP = 300
 # Two standard jobs capped at 11 and 8 minutes, plus one rounding/setup minute per job.
 JOB_LIMITS = {"inference": 11, "evaluation": 8}
 CANDIDATE_JOBS = {"export": 2, "evaluation": 8}
+RESCORE_WORKFLOW = ".github/workflows/context-rescore.yml"
+REQUESTS_CASE = "psf__requests-3362"
+SCORE_ONLY = {"candidate": (CANDIDATE_WORKFLOW, CANDIDATE_JOBS),
+              "requests-regrade": (RESCORE_WORKFLOW, {"evaluation": 8})}
 MAX_MINUTES = sum(JOB_LIMITS.values()) + len(JOB_LIMITS)
 
 
@@ -57,6 +61,10 @@ def tasks(wave):
     if wave == "paired":
         return [(i, policy) for n, i in enumerate(dev)
                 for policy in (("full", "mask") if n % 2 == 0 else ("mask", "full"))]
+    if wave == "requests-regrade":
+        if REQUESTS_CASE not in dev:
+            raise ValueError("Rescore instance is outside the paired manifest")
+        return [(REQUESTS_CASE, arm+"-regrade") for arm in ("full", "mask")]
     if wave == "summary":
         return [(i, "summary") for i in dev[:2]]
     if wave == "summary-check":
@@ -78,10 +86,11 @@ def reserve(rows, instance, policy, wave, sha):
     cash, minutes = available(rows)
     # Do not start a new pair if the second arm cannot be guaranteed even
     # when the first consumes its full allocation.
-    required = 2 if wave == "paired" and not any(
+    required = 2 if wave in ("paired","requests-regrade") and not any(
         r["wave"] == wave and r["instance"] == instance for r in rows) else 1
-    per_task = Decimal(0) if wave == "candidate" else TASK_BUDGET
-    maximum = sum(CANDIDATE_JOBS.values())+len(CANDIDATE_JOBS) if wave == "candidate" else MAX_MINUTES
+    per_task = Decimal(0) if wave in SCORE_ONLY else TASK_BUDGET
+    limits = SCORE_ONLY.get(wave, (WORKFLOW, JOB_LIMITS))[1]
+    maximum = sum(limits.values()) + len(limits)
     if cash < required * per_task or minutes < required * maximum:
         raise RuntimeError(f"Insufficient remaining reservation: {cash} CNY and {minutes} minutes")
     row = dict(ticket=ticket(instance, policy), instance=instance, policy=policy, wave=wave, sha=sha,
@@ -94,11 +103,11 @@ def git_api(path):
     return json.loads(api(path, stdout=subprocess.PIPE).stdout)
 
 
-def review(candidate=False):
+def review(wave):
     meta = json.loads(subprocess.check_output(["gh", "api", "repos/" + REPO]))
     if not meta["private"] or meta["default_branch"] != "main":
         raise RuntimeError("Study requires private main")
-    if not candidate:
+    if wave not in SCORE_ONLY:
         names = git_api("actions/secrets?per_page=100")["secrets"]
         if "DEEPSEEK_API_KEY" not in {s["name"] for s in names}:
             raise RuntimeError("Model secret is unavailable")
@@ -108,11 +117,10 @@ def review(candidate=False):
         raise RuntimeError("Synchronize reviewed main before dispatch")
     # Enforce the resource assumptions behind the stage-level reservations.
     import yaml
-    workflow = CANDIDATE_WORKFLOW if candidate else WORKFLOW
-    limits = CANDIDATE_JOBS if candidate else JOB_LIMITS
+    workflow, limits = SCORE_ONLY.get(wave, (WORKFLOW, JOB_LIMITS))
     spec = subprocess.check_output(["git", "-C", str(ROOT), "show", "HEAD:"+workflow])
-    if candidate and (b"secrets." in spec.lower() or b"scripts/infer.py" in spec):
-        raise ValueError("Candidate scoring must be credential-free")
+    if wave in SCORE_ONLY and (b"secrets." in spec.lower() or b"scripts/infer.py" in spec):
+        raise ValueError("Independent scoring must not access the model")
     work = yaml.safe_load(spec)
     if (set(work["jobs"]) != set(limits)
             or any(job["runs-on"] != "ubuntu-24.04" or type(job["timeout-minutes"]) is not int
@@ -132,9 +140,51 @@ def find_run(row):
 
 
 def run_identity(row):
+    if row["wave"] == "requests-regrade":
+        return RESCORE_WORKFLOW, f"rescore/{row['source_run']}"
     if row["wave"] == "candidate":
         return CANDIDATE_WORKFLOW, f"candidate/{row['source_run']}"
     return WORKFLOW, title(row["instance"],row["policy"])
+
+
+def rescore_source(row, source, root):
+    if (row["instance"] != REQUESTS_CASE or source["instance"] != REQUESTS_CASE
+            or source["wave"] != "paired" or source["state"] != "finished"
+            or source["policy"] not in ("full","mask") or source["policy"]+"-regrade" != row["policy"]):
+        raise ValueError("Expected the original preregistered Requests prediction for this arm")
+    folder = root / str(source["run"])
+    path = folder / "prediction.zip"
+    meta = read(folder/"collection.json")
+    if (not meta["complete"] or meta["identity"] != dict(repo=REPO,run_id=source["run"],workflow=WORKFLOW,
+            head_sha=source["sha"],attempt=1) or hashlib.sha256(path.read_bytes()).hexdigest() != meta["sha256"][path.name]):
+        raise ValueError("Source archive provenance mismatch")
+    pred = json.loads(zip_text(path,"prediction.jsonl"))
+    if (set(pred) != {"instance_id","model_name_or_path","model_patch"} or pred["instance_id"] != REQUESTS_CASE
+            or pred["model_name_or_path"] != "deepseek-flash" or not pred["model_patch"]):
+        raise ValueError("Invalid original model prediction")
+    return dict(source_run=source["run"],source_policy=source["policy"],
+                source_prediction_sha256=hashlib.sha256(pred["model_patch"].encode()).hexdigest())
+
+
+def verify_rescore(folder, row, result):
+    """Validate cross-run artifact selection and grader-side bytes separately."""
+    step_inputs = None
+    with ZipFile(folder/"job-logs.zip") as z:
+        steps = [n for n in z.namelist() if re.fullmatch(r"evaluation/\d+_Run actions_download-artifact@[0-9a-f]{40}\.txt", n)]
+        if len(steps)>1:
+            raise ValueError("Ambiguous prediction download")
+        if steps:
+            trace = z.read(steps[0]).decode("utf-8-sig",errors="replace")
+            step_inputs = dict(re.findall(r"(?m)^\S+Z\s+(name|run-id): ([^\r\n]+)\r?$", trace))
+            if step_inputs != {"name":"prediction","run-id":str(row["source_run"])}:
+                raise ValueError("Unexpected cross-run prediction selection")
+    name = f"logs/run_evaluation/prediction-{result['run']}-1/deepseek-flash/{row['instance']}/patch.diff"
+    graded = zip_text(folder/"evaluation.zip",name)
+    if graded is not None and hashlib.sha256(graded.encode()).hexdigest() != row["source_prediction_sha256"]:
+        raise ValueError("Official scoring did not apply the registered original prediction")
+    result["applied_prediction_verified"] = graded is not None and step_inputs is not None
+    if result["status"] in ("resolved","unresolved") and not result["applied_prediction_verified"]:
+        raise ValueError("Graded prediction lacks original-byte or cross-run provenance")
 
 
 def duration(a, b):
@@ -200,7 +250,7 @@ def analyze(folder, row):
     jobs = read(folder/"github-jobs.json")["jobs"]
     run = read(folder/"github-run.json")
     audit = row.get("wave") == "candidate"
-    elapsed, minutes, held_min = budget_minutes(jobs, CANDIDATE_JOBS if audit else JOB_LIMITS)
+    elapsed, minutes, held_min = budget_minutes(jobs, SCORE_ONLY.get(row.get("wave"),(WORKFLOW,JOB_LIMITS))[1])
     inf = folder/"inference-evidence.zip"
     status = json.loads(zip_text(inf, "status.json") or "{}")
     pred = json.loads(zip_text(folder/("candidate-prediction.zip" if audit else "prediction.zip"), "prediction.jsonl") or "{}")
@@ -213,8 +263,8 @@ def analyze(folder, row):
     unpaired = set(reservations) - {e["call"] for e in settled}
     step = next((s for j in jobs if j["name"] == "inference" for s in j.get("steps", [])
                  if s["name"] == "Run context agent"), {})
-    no_model_step = step.get("conclusion") == "skipped" or audit
-    if audit and (logs or status):
+    no_model_step = step.get("conclusion") == "skipped" or row.get("wave") in SCORE_ONLY
+    if row.get("wave") in SCORE_ONLY and (logs or status):
         raise ValueError("Unexpected model evidence in scoring-only audit")
     if len(reservations) != len([e for e in logs if e["event"] == "reserved"]):
         raise ValueError("Duplicate reservation")
@@ -259,6 +309,8 @@ def analyze(folder, row):
         if graded is not None and graded.encode() != patch:
             raise ValueError("Official grading used different patch bytes")
         result["applied_candidate_verified"] = graded is not None
+    if row.get("wave") == "requests-regrade":
+        verify_rescore(folder,row,result)
     return result
 
 
@@ -273,7 +325,7 @@ def finish(row):
         raise RuntimeError("Completed run title differs from reservation")
     folder = STORE / str(row["run"])
     if not (folder/"collection.json").is_file() or not read(folder/"collection.json")["complete"]:
-        collect(run, root=STORE, study="candidate" if row["wave"] == "candidate" else True)
+        collect(run, root=STORE, study=row["wave"] if row["wave"] in SCORE_ONLY else True)
     stats = analyze(folder,row)
     row.update(**stats,state="finished")
     return True
@@ -283,13 +335,15 @@ def drive(wave, limit=None):
     STORE.mkdir(parents=True,exist_ok=True)
     with _locked(LEDGER):
         rows = read(LEDGER) if LEDGER.exists() else []
-        sha = review(candidate=wave=="candidate")
+        sha = review(wave)
         group = tasks(wave)
         completed = {(r["instance"],r["policy"]) for r in rows if r["state"] == "finished"}
         if wave == "paired" and not set(tasks("runtime")) <= completed:
             raise RuntimeError("Complete the four runtime checks first")
-        if wave in ("summary","summary-check") and not set(tasks("paired")) <= completed:
+        if wave in ("requests-regrade","summary","summary-check") and not set(tasks("paired")) <= completed:
             raise RuntimeError("Complete paired study first")
+        if wave == "requests-regrade" and any(r["wave"]=="summary" for r in rows):
+            raise RuntimeError("Run the environment-only matched regrade before the summary wave")
         if wave == "summary-check" and (not set(tasks("summary")) <= completed or
                                        any(r.get("summary_calls",0) for r in rows if r["wave"] == "summary")):
             raise RuntimeError("Supplement is only for two completed summary arms without a summary call")
@@ -306,6 +360,10 @@ def drive(wave, limit=None):
                 if any(r["wave"] == wave and r["sha"] != sha for r in rows):
                     raise RuntimeError("Study wave revision changed")
                 row = reserve(rows,instance,policy,wave,sha)
+                if wave == "requests-regrade":
+                    source = next(r for r in rows if r["instance"]==instance and r["wave"]=="paired"
+                                  and r["policy"]==policy.removesuffix("-regrade"))
+                    row.update(rescore_source(row,source,STORE))
                 if wave == "candidate":
                     source = next(r for r in rows if r["instance"]==instance and r["wave"]=="runtime" and r["state"]=="finished")
                     folder = STORE / str(source["run"])
@@ -329,6 +387,8 @@ def drive(wave, limit=None):
                 args = (["-f",f"source_run={row['source_run']}"] if wave=="candidate" else
                         ["-f",f"instance={instance}","-f",f"policy={policy}",
                          "-f",f"budget={TASK_BUDGET}","-f",f"ticket={row['ticket']}"])
+                if wave=="requests-regrade":
+                    args = ["-f",f"source_run={row['source_run']}","-f",f"instance={instance}"]
                 proc = subprocess.run(["gh","workflow","run",Path(workflow).name,"-R",REPO,"--ref","main",*args],
                                       capture_output=True,text=True,timeout=90)
                 match = re.search(r"/actions/runs/(\d+)\b",proc.stdout)
@@ -362,9 +422,12 @@ def report():
         if row["state"] == "finished":
             row.update(diagnostics(STORE / str(row["run"]), row["instance"]))
     pairs = {}
+    rescored = {}
     for row in rows:
         if row["wave"] == "paired":
             pairs.setdefault(row["instance"],{})[row["policy"]] = row
+        if row["wave"] == "requests-regrade" and row["state"] == "finished":
+            rescored[row["source_run"]] = row
     compared = []
     for instance, arms in pairs.items():
         a,b = arms.get("full",{}),arms.get("mask",{})
@@ -374,6 +437,16 @@ def report():
                          "mask_minus_full_resolved":int(b["status"]=="resolved")-int(a["status"]=="resolved") if valid else None,
                          "mask_minus_full_cny":str(Decimal(b["estimated_cny"])-Decimal(a["estimated_cny"]))
                          if a.get("estimated_cny") is not None and b.get("estimated_cny") is not None else None}
+        if instance == REQUESTS_CASE:
+            from scripts.study_report import clean_requests_probe
+            ra, rb = rescored.get(a.get("run"),{}), rescored.get(b.get("run"),{})
+            matched = (ra.get("applied_prediction_verified") and rb.get("applied_prediction_verified")
+                       and ra["head_sha"] == rb["head_sha"] and ra["status"] in scored and rb["status"] in scored
+                       and all(clean_requests_probe(STORE/str(r["run"]),instance) for r in (ra,rb)))
+            comparison.update(corrected_full=ra.get("status"),corrected_mask=rb.get("status"),
+                              corrected_full_run=ra.get("run"),corrected_mask_run=rb.get("run"),
+                              corrected_pair_verified=bool(matched), corrected_mask_minus_full_resolved=(
+                                  int(rb["status"]=="resolved")-int(ra["status"]=="resolved") if matched else None))
         if a.get("state") == b.get("state") == "finished":
             for key in ("cache_hit_rate","peak_prompt","model_calls","tool_calls","runner_seconds"):
                 comparison["mask_minus_full_"+key] = b[key]-a[key] if a[key] is not None and b[key] is not None else None
@@ -415,7 +488,7 @@ def main():
     cmds=p.add_subparsers(dest="command",required=True)
     cmds.add_parser("report")
     d=cmds.add_parser("drive")
-    d.add_argument("wave",choices=("runtime","paired","summary","summary-check","candidate"))
+    d.add_argument("wave",choices=("runtime","paired","requests-regrade","summary","summary-check","candidate"))
     d.add_argument("--limit",type=int)
     args=p.parse_args()
     if args.command=="drive":

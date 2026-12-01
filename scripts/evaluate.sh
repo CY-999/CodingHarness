@@ -53,9 +53,11 @@ cleanup() {
   phase cleanup
   docker rm -f "sweb.eval.$INSTANCE.$run_id" 2>/dev/null
   if [[ -n "$EVAL_HTTP_NETWORK" ]]; then
-    docker rm -f "$httpbin_container" 2>/dev/null
+    if [[ "$INSTANCE" == psf__requests-863 ]]; then
+      docker rm -f "$httpbin_container" 2>/dev/null
+      docker image rm "$httpbin_image" 2>/dev/null
+    fi
     docker network rm "$EVAL_HTTP_NETWORK"
-    docker image rm "$httpbin_image" 2>/dev/null
   fi
   docker image rm "$IMAGE:latest" "$IMAGE@$digest" 2>/dev/null
   rm -f -- "$instance_file"
@@ -135,7 +137,14 @@ if [[ -n "$build_lock" ]]; then
     --dest "$EVAL_WHEELHOUSE" -r "$build_lock"
   (cd "$EVAL_WHEELHOUSE" && sha256sum -- *.whl) > evidence/build-wheel-sha256.txt
 fi
-if [[ "$INSTANCE" == psf__requests-863 ]]; then
+if [[ "${EVAL_REQUESTS_SENSITIVITY:-}" == true ]]; then
+  [[ "$INSTANCE" == psf__requests-3362 && "$mode" == prediction ]]
+  phase isolated_fixture_network
+  EVAL_HTTP_NETWORK="requests-fixture-$run_id"
+  docker network create --internal --driver bridge --subnet=10.255.254.0/23 \
+    --ip-range=10.255.254.128/28 --aux-address=deadline-target=10.255.255.1 \
+    --opt com.docker.network.bridge.gateway_mode_ipv4=isolated "$EVAL_HTTP_NETWORK"
+elif [[ "$INSTANCE" == psf__requests-863 ]]; then
   phase http_test_service
   EVAL_HTTP_NETWORK="http-test-$run_id"
   echo "httpbin service: $httpbin_image (port 80, internal bridge, no host port)"
