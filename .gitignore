@@ -6,4 +6,5 @@ artifacts/
 evidence/
 inference-evidence/
 prediction/
+candidate-prediction/
 logs/

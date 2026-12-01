@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import signal
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -22,7 +23,7 @@ def write_json(path, record, *, secret):
     path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(record, ensure_ascii=False, default=str)
     temp = path.with_suffix(".tmp")
-    temp.write_text(text.replace(secret, "[REDACTED]") + "\n", encoding="utf-8")
+    temp.write_text((text.replace(secret, "[REDACTED]") if secret else text) + "\n", encoding="utf-8")
     temp.replace(path)
 
 
@@ -44,13 +45,13 @@ def git_snapshot(task, directory):
     subprocess.run(git + ["config", "core.bare", "false"], check=True)
 
 
-def run_task(task, key, directory):
+def run_task(task, key, directory, *, options=None, run_id=None, fixture=False):
     import yaml
     from minisweagent import __version__, package_dir
     from minisweagent.agents.default import DefaultAgent
     from minisweagent.environments.docker import DockerEnvironment
     from minisweagent.exceptions import Submitted
-    from deepseek_model import DeepSeekModel, MODEL
+    from scripts.deepseek_model import DeepSeekModel, MODEL
 
     if __version__ != "2.4.6":
         raise RuntimeError("Unexpected mini-SWE-agent version")
@@ -83,7 +84,8 @@ def run_task(task, key, directory):
             finally:
                 event["elapsed_seconds"] = round(time.monotonic() - start, 3)
                 with (EVIDENCE / "tools.jsonl").open("a", encoding="utf-8") as out:
-                    out.write(json.dumps(event, ensure_ascii=False).replace(key, "[REDACTED]") + "\n")
+                    encoded = json.dumps(event, ensure_ascii=False)
+                    out.write((encoded.replace(key, "[REDACTED]") if key else encoded) + "\n")
 
     class RecordedAgent(DefaultAgent):
         # Keep upstream step/query/execute/termination intact. Checkpoint at
@@ -93,8 +95,30 @@ def run_task(task, key, directory):
             write_json(EVIDENCE / "trajectory.json", data, secret=key)
             return data
 
-    model = DeepSeekModel(api_key=key, ledger_path=EVIDENCE / "model_calls.jsonl",
-                          max_calls=49 if task["role"] == "smoke" else 50, budget_cny="0.99",
+    def append_event(filename, event):
+        text = json.dumps(event, ensure_ascii=False)
+        with (EVIDENCE / filename).open("a", encoding="utf-8") as out:
+            out.write((text.replace(key, "[REDACTED]") if key else text) + "\n")
+
+    manager, environment, extra_env = None, RecordedDocker, {}
+    transport = DeepSeekModel
+    if options:
+        from harness.budget import BudgetManager
+        manager = BudgetManager(calibrated=options.calibrated_budget)
+        if options.structured_tools:
+            from harness.execution import StructuredDockerEnvironment
+            environment = StructuredDockerEnvironment
+            extra_env = {"record": lambda event: append_event("tools.jsonl", event),
+                         "visible_feedback": options.visible_feedback}
+    if fixture:
+        from harness.fixture import ScriptedTransport
+        if key or not options or not options.checkpoints:
+            raise ValueError("Integration fixture requires checkpoints and a credential-free process")
+        transport = ScriptedTransport
+    model = transport(api_key=key or "offline-fixture-credential",
+                      ledger_path=EVIDENCE / ("synthetic_calls.jsonl" if fixture else "model_calls.jsonl"),
+                      max_calls=1 if fixture else (49 if task["role"] == "smoke" else 50),
+                      budget_cny="0.99", budget_manager=manager,
                           observation_template=config["model"]["observation_template"],
                           format_error_template=config["model"]["format_error_template"])
     # The original image may contain Git history and root-owned setup scripts.
@@ -102,7 +126,7 @@ def run_task(task, key, directory):
     env_vars = {k: v for k, v in config["environment"]["env"].items() if k != "BASH_ENV"}
     env_vars.update(HOME="/root", CONDA_DEFAULT_ENV="testbed", CONDA_PREFIX="/opt/miniconda3/envs/testbed",
                     PATH="/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/bin:/usr/local/bin:/usr/bin:/bin")
-    env = RecordedDocker(image=image, cwd="/testbed", executable="docker", env=env_vars, forward_env=[],
+    env = environment(**extra_env, image=image, cwd="/testbed", executable="docker", env=env_vars, forward_env=[],
                          interpreter=["timeout", "-k", "2s", "45s", "bash", "-c"], timeout=50,
                          container_timeout="12m", run_args=[
                              "--rm", "--pull=never", "--network=none", "--read-only",
@@ -135,39 +159,82 @@ def run_task(task, key, directory):
         head = subprocess.check_output(["docker", "exec", container, "git", "rev-parse", "HEAD"], text=True)
         if head.strip() != task["base_commit"]:
             raise RuntimeError("Container HEAD differs from the frozen base")
-        agent = RecordedAgent(model, env, **(config["agent"] | {
+        agent_config = config["agent"] | {
             "step_limit": 50, "cost_limit": 0, "wall_time_limit_seconds": 480,
-        }))
-        info = agent.run(task["problem_statement"])
+        }
+        if options:
+            from harness.runtime import RuntimeAgent
+            from harness.checkpoint import CheckpointManager, DockerWorkspace
+            checkpoint = (CheckpointManager.create(EVIDENCE / "checkpoint.json", run_id=run_id,
+                          instance_id=task["instance_id"], base_commit=task["base_commit"],
+                          workspace_id=container, redact=(key,) if key else ()) if options.checkpoints else None)
+            capture = DockerWorkspace(container, task["base_commit"]).capture if checkpoint else None
+            agent = RuntimeAgent(model, env, checkpoint=checkpoint, capture=capture,
+                                 record=lambda e: append_event("events.jsonl", e),
+                                 trajectory=lambda data: write_json(EVIDENCE / "trajectory.json", data, secret=key),
+                                 **agent_config)
+            status["runtime_options"] = vars(options)
+        else:
+            agent = RecordedAgent(model, env, **agent_config)
+        try:
+            info = agent.run(task["problem_statement"])
+        finally:
+            if options:
+                status["termination"] = agent.outcome
+        if fixture:
+            if info.get("exit_status") != "CallLimit" or info.get("submission"):
+                raise RuntimeError("Unexpected integration termination")
+            # Explicit scoring input, kept separate from the model's empty submission.
+            checkpoint.export_candidate(ROOT / "candidate-prediction" / "prediction.jsonl")
         result = info.get("submission") or ""
         status["exit_status"] = info.get("exit_status")
     except Exception as exc:
         status.update(exit_status=type(exc).__name__, error=str(exc)[:600])
         raise
     finally:
-        status.update(tool_calls=env.tool_calls, model_calls=model.calls,
-                      cost_upper_cny=str(model.cost_upper_cny), elapsed_seconds=round(time.monotonic()-start, 3))
-        write_json(EVIDENCE / "status.json", status, secret=key)
-        write_json(PREDICTION, {"instance_id": task["instance_id"], "model_name_or_path": MODEL,
-                                "model_patch": result}, secret=key)
-        subprocess.run(["docker", "rm", "-f", container], check=True, stdout=subprocess.DEVNULL, timeout=30)
-        env.container_id = None
+        try:
+            status.update(tool_calls=env.tool_calls, model_calls=0 if fixture else model.calls,
+                          cost_upper_cny="0" if fixture else str(model.cost_upper_cny),
+                          elapsed_seconds=round(time.monotonic()-start, 3))
+            if fixture:
+                status.update(experiment="deterministic_fault_injection", synthetic_responses=model.calls)
+            write_json(EVIDENCE / "status.json", status, secret=key)
+            write_json(PREDICTION, {"instance_id": task["instance_id"], "model_name_or_path": MODEL,
+                                    "model_patch": result}, secret=key)
+        finally:
+            subprocess.run(["docker", "rm", "-f", container], check=True, stdout=subprocess.DEVNULL, timeout=30)
+            env.container_id = None
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("instance_id")
-    task_id = parser.parse_args().instance_id
+    parser.add_argument("--runtime", action="store_true")
+    parser.add_argument("--fixture", action="store_true", help="Offline synthetic model on the real isolated backend")
+    parser.add_argument("--uncalibrated", action="store_true")
+    parser.add_argument("--no-checkpoints", action="store_true")
+    parser.add_argument("--plain-tools", action="store_true")
+    parser.add_argument("--visible-feedback", action="store_true")
+    args = parser.parse_args()
+    task_id = args.instance_id
+    if not args.runtime and any((args.fixture, args.uncalibrated, args.no_checkpoints,
+                                 args.plain_tools, args.visible_feedback)):
+        parser.error("Optional runtime controls require --runtime")
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_OS") != "Linux":
         raise SystemExit("Inference is restricted to the Ubuntu Actions job")
     key = os.environ.pop("DEEPSEEK_API_KEY", "")
-    if not key:
+    if key and args.fixture:
+        raise SystemExit("The fixture requires a credential-free process")
+    if not key and not args.fixture:
         raise SystemExit("DEEPSEEK_API_KEY is missing")
+    run_id = f'{os.environ["GITHUB_RUN_ID"]}-{os.environ["GITHUB_RUN_ATTEMPT"]}'
+    sys.path.insert(0, str(ROOT))
+    options = None
     start = time.monotonic()
     manifest = json.loads((ROOT / "experiments/tasks.json").read_text(encoding="utf-8"))
     task, = [entry for entry in manifest["tasks"] if entry["instance_id"] == task_id]
     EVIDENCE.mkdir(exist_ok=True)
-    if PREDICTION.exists() or any((EVIDENCE / x).exists() for x in ("trajectory.json", "model_calls.jsonl", "status.json")):
+    if PREDICTION.exists() or any(p.name != "resources.csv" and p.name != "probe.jsonl" for p in EVIDENCE.iterdir()):
         raise SystemExit("Refusing to replace a previous task run")
     with tempfile.TemporaryDirectory(prefix="mini-control-") as temporary:
         # Remove CI credentials before any imports or subprocess. Docker and
@@ -181,7 +248,11 @@ def main():
             raise InterruptedError("Controller was terminated")
         signal.signal(signal.SIGTERM, interrupted)
         try:
-            run_task(task, key, Path(temporary))
+            if args.runtime:
+                from harness.runtime import RuntimeOptions
+                options = RuntimeOptions(not args.uncalibrated, not args.no_checkpoints,
+                                         not args.plain_tools, args.visible_feedback)
+            run_task(task, key, Path(temporary), options=options, run_id=run_id, fixture=args.fixture)
         except Exception as exc:
             if not (EVIDENCE / "status.json").exists():
                 write_json(EVIDENCE / "status.json", {"instance_id": task_id, "exit_status": type(exc).__name__,

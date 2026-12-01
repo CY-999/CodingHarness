@@ -64,7 +64,8 @@ def stop_before_request(reason):
 
 class DeepSeekModel:
     def __init__(self, *, api_key, ledger_path, max_calls, budget_cny,
-                 observation_template="", format_error_template=""):
+                 observation_template="", format_error_template="", budget_manager=None,
+                 resume_checkpoint=None):
         if not api_key or not api_key.strip():
             raise ProviderError("Missing DeepSeek credential")
         budget = Decimal(budget_cny)
@@ -73,7 +74,6 @@ class DeepSeekModel:
         self._api_key = api_key
         self.path = Path(ledger_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.touch(exist_ok=False)  # never erase or silently restart a paid ledger
         self.budget = budget
         self.max_calls = max_calls
         self.calls = 0
@@ -81,6 +81,34 @@ class DeepSeekModel:
         self.blocked = False
         self.observation_template = observation_template
         self.format_error_template = format_error_template
+        self.budget_manager = budget_manager
+        if resume_checkpoint is None:
+            self.path.touch(exist_ok=False)  # never erase or silently restart a paid ledger
+        else:
+            self._restore_ledger(resume_checkpoint)
+
+    def budget_snapshot(self):
+        return {"calls": self.calls, "max_calls": self.max_calls, "budget_cny": str(self.budget),
+                "cost_upper_cny": str(self.cost_upper_cny), "unsettled": self.blocked,
+                "ledger_sha256": hashlib.sha256(self.path.read_bytes()).hexdigest(),
+                "manager": self.budget_manager.snapshot() if self.budget_manager else None}
+
+    def _restore_ledger(self, state):
+        """Resume only at a verified between-turn checkpoint with the identical paid ledger."""
+        if (state["unsettled"] or state["max_calls"] != self.max_calls
+                or Decimal(state["budget_cny"]) != self.budget
+                or state["ledger_sha256"] != hashlib.sha256(self.path.read_bytes()).hexdigest()):
+            raise ProviderError("Ledger differs from settled checkpoint")
+        events = [json.loads(line) for line in self.path.read_bytes().splitlines()]
+        expected = [(n, event) for n in range(1, state["calls"] + 1) for event in ("reserved", "settled")]
+        if [(e["call"], e["event"]) for e in events] != expected:
+            raise ProviderError("Incomplete or ambiguous model ledger")
+        total = sum((Decimal(e["cost_upper_cny"]) for e in events if e["event"] == "settled"), Decimal(0))
+        if (total != Decimal(state["cost_upper_cny"]) or total > self.budget
+                or not 0 <= state["calls"] <= self.max_calls
+                or (self.budget_manager.snapshot() if self.budget_manager else None) != state["manager"]):
+            raise ProviderError("Budget state differs from settled ledger")
+        self.cost_upper_cny, self.calls = total, state["calls"]
 
     def record(self, event, **fields):
         row = {"event": event, "call": self.calls, "timestamp": time.time(), **fields}
@@ -147,7 +175,13 @@ class DeepSeekModel:
         # Reconcile it on every response, including format errors.
         prompt_upper = len(wire) + 2048 + 64 * len(clean)
         reserve = peak_cost(0, prompt_upper, max_tokens)
-        if prompt_upper + max_tokens > CONTEXT_LIMIT:
+        quote = self.budget_manager.estimate(wire, max_tokens) if self.budget_manager else None
+        if quote is not None:
+            if quote.byte_upper != prompt_upper:
+                raise ProviderError("Transport and budget estimator disagree on wire bound")
+            if quote.blocked_reason:
+                stop_before_request(quote.blocked_reason)
+        elif prompt_upper + max_tokens > CONTEXT_LIMIT:
             stop_before_request("ContextLimit")
         if self.cost_upper_cny + reserve > self.budget:
             stop_before_request("BudgetLimit")
@@ -160,7 +194,8 @@ class DeepSeekModel:
         self.blocked = True
         self.record("reserved", requested_model=MODEL, parameters=MODEL_KWARGS, max_tokens=max_tokens,
                     prompt_upper_tokens=prompt_upper, reserve_cny=str(reserve),
-                    prompt_message_bytes_by_role=dict(role_bytes), wire_sha256=hashlib.sha256(wire).hexdigest())
+                    prompt_message_bytes_by_role=dict(role_bytes), wire_sha256=hashlib.sha256(wire).hexdigest(),
+                    **({"context_prompt_upper": quote.prompt_upper} if quote is not None else {}))
         try:
             response = self._post(wire)
             usage = read_usage(response)
@@ -189,6 +224,8 @@ class DeepSeekModel:
                         detail=str(exc) if isinstance(exc, ProviderError) else "No complete verified response")
             raise ProviderError(str(exc) if isinstance(exc, ProviderError) else "Provider response could not be verified") from None
         self.cost_upper_cny += charge - reserve
+        if quote is not None:
+            self.budget_manager.settle(quote, usage["prompt_tokens"], usage["completion_tokens"])
         self.blocked = False
         return response, charge
 

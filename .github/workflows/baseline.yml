@@ -2,6 +2,12 @@ name: Single-instance baseline
 on:
   workflow_dispatch:
     inputs:
+      profile:
+        description: Inference runtime
+        type: choice
+        options:
+          - baseline
+          - reliable
       prediction_run:
         description: Existing prediction run ID for evaluation only (leave blank for inference)
         type: string
@@ -58,11 +64,15 @@ jobs:
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: python scripts/deepseek_model.py probe --ledger inference-evidence/probe.jsonl
-      - name: Run original agent loop
+      - name: Run selected agent runtime
         timeout-minutes: 11
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-        run: python scripts/infer.py "$INSTANCE"
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          args=()
+          if [[ "$PROFILE" == reliable ]]; then args+=(--runtime); fi
+          python scripts/infer.py "$INSTANCE" "${args[@]}"
       - name: Stop sampler and remove this image
         if: always()
         run: |
