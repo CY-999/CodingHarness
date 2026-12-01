@@ -65,6 +65,7 @@ class ObservationMasking:
 
 class RollingSummary:
     """Recursively summarize closed action/observation batches, retaining the issue and recent turns."""
+    requires_model = True
 
     def __init__(self, model, record, *, window=MASK_WINDOW, batch=SUMMARY_BATCH):
         if model is None or any(type(n) is not int or n < 1 for n in (window, batch)):

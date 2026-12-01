@@ -85,7 +85,7 @@ def grade_comparison(folder, source_id, conclusion):
     return out
 
 
-def collect(run, root=ROOT / "artifacts", *, source_id=None):
+def collect(run, root=ROOT / "artifacts", *, source_id=None, study=False):
     rid = run["id"]
     if run["status"] != "completed":
         raise ValueError("Wait for the run to complete, including failed jobs")
@@ -94,6 +94,10 @@ def collect(run, root=ROOT / "artifacts", *, source_id=None):
     folder.mkdir(parents=True, exist_ok=True)
     manifest = folder / "collection.json"
     workflow = GRADE_WORKFLOW if source_id is not None else WORKFLOW
+    if study:
+        workflow = ".github/workflows/context-study.yml"
+        if source_id is not None or run["path"] != workflow:
+            raise ValueError("Unexpected study archive source")
     identity = {"repo": REPO, "run_id": rid, "workflow": workflow, "head_sha": run["head_sha"], "attempt": 1}
     if source_id is not None:
         identity["source_run"] = source_id
@@ -156,6 +160,8 @@ def collect(run, root=ROOT / "artifacts", *, source_id=None):
         artifacts = listing["artifacts"]
         names = {a["name"] for a in artifacts}
         allowed = {"evaluation"} if source_id is not None else NAMES
+        if study:
+            allowed = {"inference-evidence", "prediction", "evaluation"}
         if (len(artifacts) != listing["total_count"] or len(names) != len(artifacts) or not names <= allowed
                 or run["conclusion"] == "success" and names != allowed):
             raise ValueError("Unexpected or incomplete artifact inventory")
