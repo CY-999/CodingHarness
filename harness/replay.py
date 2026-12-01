@@ -16,7 +16,7 @@ from typing import Callable
 from tokenizers import Tokenizer
 
 from harness.budget import BudgetManager
-from harness.context import ContextPolicy, FullHistory, RollingSummary, make_policy, _digest
+from harness.context import ContextPolicy, FullHistory, SUMMARY_LIMITS, SUMMARY_OUTPUT, make_policy, _digest
 from scripts.deepseek_model import compact, read_usage
 
 
@@ -72,10 +72,10 @@ class StudyViews:
                 _check(row["call"] == i, "study view sequence")
                 self.raw[i] = row
         self.summary = None
-        if name == "summary":
+        if name in SUMMARY_LIMITS:
             # The offline path calls only next_request/current_view. Never give it a transport.
-            self.summary = RollingSummary(object(), None)
-        self.policy = make_policy(name) if name != "summary" else None
+            self.summary = make_policy(name, object())
+        self.policy = None if self.summary else make_policy(name)
         events = evidence / "context.jsonl"
         self.events = read_rows(events) if events.is_file() else []
         self.aux = {}
@@ -98,7 +98,9 @@ class StudyViews:
             _check(archived["purpose"] == r["purpose"] and sha256(compact(payload)) == r["wire_sha256"],
                    "study request digest or purpose")
             if r["purpose"] == "summary":
-                _check(self.summary and "tools" not in payload, "unexpected auxiliary request")
+                _check(self.summary and "tools" not in payload
+                       and payload["max_tokens"] == r["max_tokens"] == self.summary.max_tokens,
+                       "unexpected auxiliary request or output limit")
                 self.aux.setdefault(next_agent, []).append(group)
             else:
                 _check(r["purpose"] == "agent", "unsupported purpose")
@@ -123,8 +125,10 @@ class StudyViews:
                     _check(event["event"] == "summary" and event["cut"] == cut
                            and event["source_sha256"] == _digest(history[:cut]), "summary digest or boundary")
                     self.summary.restore({"window":event["window"], "batch":event["batch"], "cut":cut,
+                                          "max_tokens":event.get("max_tokens", SUMMARY_OUTPUT),
                                           "digest":event["source_sha256"], "summary":event["summary"]})
             info = {"provider_call": reserve["call"], "status": ending["event"], "usage": usage,
+                    "max_tokens": reserve["max_tokens"], "finish_reason": ending.get("finish_reason"),
                     "reserve_cny": reserve["reserve_cny"], "cost_estimate_cny": ending.get("cost_estimate_cny")}
             self.summary_rows.append(info)
             yield info

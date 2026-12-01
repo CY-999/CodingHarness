@@ -69,6 +69,30 @@ class ContextTests(unittest.TestCase):
         raw[0]["content"] = "different task"
         self.assertRaises(ValueError, policy.select, raw)
 
+    def test_summary_output_only_variant_and_checkpoint_compatibility(self):
+        model = Mock()
+        model.complete.return_value = fake_response()
+        inputs, views = [], []
+        for name, limit in (("summary", 768), ("summary-2048", 2048)):
+            events = []
+            policy = make_policy(name, model, events.append)
+            views.append(policy.select(history(15)))
+            inputs.append(model.complete.call_args.args)
+            self.assertEqual(model.complete.call_args.kwargs, {"purpose":"summary", "max_tokens":limit})
+            self.assertEqual(events[0]["max_tokens"], limit)
+            state = policy.snapshot()
+            self.assertEqual(state["max_tokens"], limit)
+            other = make_policy("summary-2048" if limit == 768 else "summary", model)
+            with self.assertRaises(ValueError):
+                other.restore(state)
+            if limit == 768:
+                del state["max_tokens"]
+                make_policy("summary", model).restore(state)
+                with self.assertRaises(ValueError):
+                    other.restore(state)
+        self.assertEqual(inputs[0], inputs[1])
+        self.assertEqual(views[0], views[1])
+
     def test_missing_or_partial_summary_stops_before_main_action(self):
         model = Mock()
         model.complete.return_value = fake_response()

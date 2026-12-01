@@ -10,7 +10,7 @@ on:
       policy:
         description: Request-time context policy
         type: choice
-        options: [full, mask, summary]
+        options: [full, mask, summary, summary-2048]
       budget:
         description: Reserved CNY allocation for all calls
         required: true
@@ -93,7 +93,7 @@ jobs:
           path: prediction
       - name: Score agent submission in a fresh environment
         env:
-          EVAL_REQUESTS_SENSITIVITY: ${{ inputs.instance == 'psf__requests-3362' && inputs.policy == 'summary' && 'true' || 'false' }}
+          EVAL_REQUESTS_SENSITIVITY: ${{ inputs.instance == 'psf__requests-3362' && (inputs.policy == 'summary' || inputs.policy == 'summary-2048') && 'true' || 'false' }}
         run: bash scripts/evaluate.sh "$INSTANCE" prediction/prediction.jsonl
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()

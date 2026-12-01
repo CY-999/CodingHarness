@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 from zipfile import BadZipFile, ZipFile
 
-from harness.context import MASK_TEXT
+from harness.context import MASK_TEXT, SUMMARY_LIMITS, SUMMARY_OUTPUT
 from harness.replay import ProxyTokenizer, wire_messages
 from scripts.analyze_runs import tool_analysis
 from scripts.context_diagnosis import references, tool_kind
@@ -85,6 +85,7 @@ def analyze(archive_path, policy, tokenizer):
         if "request_views.jsonl.gz" not in z.namelist():
             return {"integrity":"no selected views captured"}
         trajectory = json.loads(z.read("trajectory.json")) if "trajectory.json" in z.namelist() else {}
+        status = json.loads(z.read("status.json")) if "status.json" in z.namelist() else {}
         messages = trajectory.get("messages",[])
         logs = ledger_rows(z,"model_calls.jsonl")
         tools = ledger_rows(z,"tools.jsonl")
@@ -108,6 +109,7 @@ def analyze(archive_path, policy, tokenizer):
     signals = Counter()
     earliest_changed = None
     summary_by_id = {}
+    last_accepted = None
     for view in views:
         n, body, purpose = view["call"], view["payload"], view["purpose"]
         reservation = reserves[n]
@@ -136,6 +138,12 @@ def analyze(archive_path, policy, tokenizer):
         event = settled.get(n)
         rounds.append(item)
         item["wire_sha256"] = reservation["wire_sha256"]
+        if purpose == "agent" and last_accepted is not None:
+            accepted, text = last_accepted
+            if any(m.get("role") == "assistant" and m.get("content") == "[Historical handoff]\n" + text
+                   for m in sent):
+                accepted["handoff_status"] = "accepted_used"
+                accepted.setdefault("first_main_call_with_handoff", n)
         if not event:
             warnings.append(f"request {n} has no verified settlement")
             continue
@@ -154,14 +162,32 @@ def analyze(archive_path, policy, tokenizer):
             item["same_usage_all_miss_cny"] = str(all_miss)
         response_id = event["response_id"]
         if purpose == "summary":
+            require(policy in SUMMARY_LIMITS and body.get("max_tokens") == reservation.get("max_tokens")
+                    == SUMMARY_LIMITS[policy], f"summary policy output limit {n}")
             entry = summary_events.get(response_id)
             if entry:
-                require(event["finish_reason"]=="stop" and entry.get("summary","").strip(), f"summary response call {n}")
+                require(event["finish_reason"]=="stop" and entry.get("summary","").strip()
+                        and entry.get("max_tokens", SUMMARY_OUTPUT) == body["max_tokens"],
+                        f"summary response call {n}")
                 summary_by_id[response_id] = entry["summary"]
-                item.update(summary_cut=entry["cut"], summary_chars=len(entry["summary"]),
+                last_accepted = (item, entry["summary"])
+                item.update(handoff_status="accepted_no_observed_use", summary_cut=entry["cut"], summary_chars=len(entry["summary"]),
                             summary_content_sha256=hashlib.sha256(entry["summary"].encode()).hexdigest())
             else:
-                warnings.append(f"summary {n} settled without accepted handoff")
+                last = messages[-1] if messages else {}
+                error = "Invalid or incomplete summary response"
+                limit = body.get("max_tokens")
+                verified_cutoff = (
+                    n == len(views) and event.get("finish_reason") == "length" and isinstance(limit,int)
+                    and limit == reservation.get("max_tokens") == usage["completion_tokens"]
+                    and status.get("exit_status") == trajectory.get("info",{}).get("exit_status") == "ValueError"
+                    and last.get("role") == "exit" and last.get("extra",{}).get("exit_status") == "ValueError"
+                    and status.get("error") == last.get("content") == error
+                )
+                item["handoff_status"] = "rejected_output_limit" if verified_cutoff else "unverified_missing"
+                if not verified_cutoff:
+                    warnings.append(f"summary {n} settled without accepted handoff")
+            item.update(finish_reason=event.get("finish_reason"), requested_max_output=body.get("max_tokens"))
             continue
         idx = response_to_index.get(response_id)
         if idx is None:
@@ -188,7 +214,7 @@ def analyze(archive_path, policy, tokenizer):
         if policy=="mask":
             require(len(sent)==len(canonical) and all(a==b or
                 (a["role"]=="tool" and b==dict(a,content=MASK_TEXT)) for a,b in zip(canonical,sent)), f"mask protocol {n}")
-        elif policy=="summary" and sent!=canonical:
+        elif policy in SUMMARY_LIMITS and sent!=canonical:
             handoffs = [m["content"].removeprefix("[Historical handoff]\n") for m in sent if m["role"]=="assistant"
                         and str(m.get("content","")).startswith("[Historical handoff]\n")]
             require(len(handoffs)==1 and handoffs[0] in summary_by_id.values(), f"summary handoff provenance {n}")
@@ -214,6 +240,7 @@ def analyze(archive_path, policy, tokenizer):
             "first_changed_agent_call":earliest_changed, "proxy_roles_sent_all":dict(role_totals),
             "proxy_roles_canonical_agent":dict(canonical_totals), "linked_evidence":dict(signals),
             "summary_usage":{"settled":len(sums), "input_tokens":sum(r["input_tokens"] for r in sums),
+                             "handoff_status_counts":dict(Counter(r["handoff_status"] for r in sums)),
                              "output_tokens":sum(r["output_tokens"] for r in sums),
                              "latency_s":round(sum(r["latency_s"] for r in sums),3),
                              "known_cny":str(sum((Decimal(r["estimated_cny"]) for r in known),Decimal(0))),

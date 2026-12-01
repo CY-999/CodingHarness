@@ -65,8 +65,9 @@ def tasks(wave):
         if REQUESTS_CASE not in dev:
             raise ValueError("Rescore instance is outside the paired manifest")
         return [(REQUESTS_CASE, arm+"-regrade") for arm in ("full", "mask")]
-    if wave == "summary":
-        return [(i, "summary") for i in dev[:2]]
+    if wave in ("summary", "summary-length"):
+        policy = "summary" if wave == "summary" else "summary-2048"
+        return [(i, policy) for i in dev[:2]]
     if wave == "summary-check":
         return [(previous[0], "summary")]
     raise ValueError("Unknown wave")
@@ -76,6 +77,39 @@ def available(rows):
     spent = sum((Decimal(r["held_cny"]) for r in rows), Decimal(0))
     minutes = sum(r["held_minutes"] for r in rows)
     return API_CAP - spent, RUNNER_CAP - minutes
+
+
+def require_truncated_summaries(rows, root):
+    """Gate the post-hoc output-length check on the original two settled, rejected handoffs."""
+    sources = [r for r in rows if r["wave"] == "summary"]
+    expected = set(tasks("summary"))
+    if len(sources) != len(expected) or {(r["instance"],r["policy"]) for r in sources} != expected:
+        raise RuntimeError("Both original summary runs are required")
+    for r in sources:
+        if r["state"] != "finished" or r.get("uncertain") is not False or r.get("summary_calls") != 1:
+            raise RuntimeError("Original summary runs must be finished and reconciled")
+        folder = root / str(r["run"])
+        archive = folder / "inference-evidence.zip"
+        meta = read(folder / "collection.json")
+        with archive.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if (not meta["complete"] or meta["identity"] != dict(repo=REPO, run_id=r["run"], workflow=WORKFLOW,
+                head_sha=r["sha"], attempt=1) or meta["sha256"].get(archive.name) != digest):
+            raise ValueError("Original summary archive provenance mismatch")
+        with ZipFile(archive) as z:
+            status = json.loads(z.read("status.json"))
+            aux = [e for line in z.read("model_calls.jsonl").splitlines() if (e := json.loads(line)).get("purpose") == "summary"]
+            accepted = ("context.jsonl" in z.namelist() and any(json.loads(line)["event"] == "summary"
+                        for line in z.read("context.jsonl").splitlines()))
+        if [e["event"] for e in aux] != ["reserved","settled"]:
+            raise RuntimeError("Expected one settled original summary call")
+        request, response = aux
+        if (accepted or status["instance_id"] != r["instance"] or status["study_policy"] != "summary"
+                or status.get("exit_status") != "ValueError" or status.get("error") != "Invalid or incomplete summary response"
+                or request["call"] != response["call"] or response["call"] != status["model_calls"]
+                or request["max_tokens"] != 768 or response["usage"]["completion_tokens"] != 768
+                or response.get("finish_reason") != "length"):
+            raise RuntimeError("Original summary lacks a verified length cutoff with no accepted handoff")
 
 
 def reserve(rows, instance, policy, wave, sha):
@@ -88,6 +122,12 @@ def reserve(rows, instance, policy, wave, sha):
     # when the first consumes its full allocation.
     required = 2 if wave in ("paired","requests-regrade") and not any(
         r["wave"] == wave and r["instance"] == instance for r in rows) else 1
+    if wave == "summary-length":
+        cells = set(tasks(wave))
+        if (instance, policy) not in cells:
+            raise ValueError("Unregistered summary length check")
+        completed = {(r["instance"],r["policy"]) for r in rows if r["wave"] == wave}
+        required = len(cells - completed)
     per_task = Decimal(0) if wave in SCORE_ONLY else TASK_BUDGET
     limits = SCORE_ONLY.get(wave, (WORKFLOW, JOB_LIMITS))[1]
     maximum = sum(limits.values()) + len(limits)
@@ -340,8 +380,10 @@ def drive(wave, limit=None):
         completed = {(r["instance"],r["policy"]) for r in rows if r["state"] == "finished"}
         if wave == "paired" and not set(tasks("runtime")) <= completed:
             raise RuntimeError("Complete the four runtime checks first")
-        if wave in ("requests-regrade","summary","summary-check") and not set(tasks("paired")) <= completed:
+        if wave in ("requests-regrade","summary","summary-check","summary-length") and not set(tasks("paired")) <= completed:
             raise RuntimeError("Complete paired study first")
+        if wave == "summary-length":
+            require_truncated_summaries(rows, STORE)
         if wave == "requests-regrade" and any(r["wave"]=="summary" for r in rows):
             raise RuntimeError("Run the environment-only matched regrade before the summary wave")
         if wave == "summary-check" and (not set(tasks("summary")) <= completed or
@@ -488,7 +530,7 @@ def main():
     cmds=p.add_subparsers(dest="command",required=True)
     cmds.add_parser("report")
     d=cmds.add_parser("drive")
-    d.add_argument("wave",choices=("runtime","paired","requests-regrade","summary","summary-check","candidate"))
+    d.add_argument("wave",choices=("runtime","paired","requests-regrade","summary","summary-check","summary-length","candidate"))
     d.add_argument("--limit",type=int)
     args=p.parse_args()
     if args.command=="drive":

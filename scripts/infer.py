@@ -228,7 +228,7 @@ def main():
     parser.add_argument("--no-checkpoints", action="store_true")
     parser.add_argument("--plain-tools", action="store_true")
     parser.add_argument("--visible-feedback", action="store_true")
-    parser.add_argument("--study-policy", choices=["full", "mask", "summary"])
+    parser.add_argument("--study-policy", choices=["full", "mask", "summary", "summary-2048"])
     parser.add_argument("--budget", default="0.99")
     args = parser.parse_args()
     task_id = args.instance_id

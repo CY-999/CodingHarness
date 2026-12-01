@@ -12,7 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 STORE = ROOT / "artifacts/context-study"
 OFFICIAL = {"resolved", "unresolved", "empty_patch"}
 LABELS = {"runtime/full": "旧题 Full", "paired/full": "新题 Full", "paired/mask": "新题 Mask",
-          "summary/summary": "新题 Summary", "summary-check/summary": "旧题 Summary"}
+          "summary/summary": "新题 Summary", "summary-check/summary": "旧题 Summary",
+          "summary-length/summary-2048": "探索性 Summary 2048"}
+HANDOFF_STATUSES = ("accepted_used", "rejected_output_limit", "accepted_no_observed_use", "unverified_missing")
 
 
 def load(path):
@@ -65,17 +67,37 @@ def group_counts(rows, planned):
 
 def trace_cost(row, trace):
     """Only attribute primary/auxiliary costs if the settled total independently reconciles."""
-    if trace.get("integrity") != "verified" or row.get("estimated_cny") is None:
+    if (trace.get("integrity") not in ("verified","partial") or "rounds" not in trace
+            or row.get("estimated_cny") is None):
         return None, None
     calls = trace["rounds"]
     if (len(calls) != row["settled_calls"] or any(c.get("estimated_cny") is None for c in calls)
             or any(c["purpose"] not in ("summary","agent") for c in calls)):
+        if trace["integrity"] == "partial":
+            return None, None
         raise ValueError(f"Incomplete verified call costs in {row['run']}")
     aux = sum((Decimal(c["estimated_cny"]) for c in calls if c["purpose"] == "summary"), Decimal(0))
     main = sum((Decimal(c["estimated_cny"]) for c in calls if c["purpose"] == "agent"), Decimal(0))
     if aux + main != Decimal(row["estimated_cny"]):
         raise ValueError(f"Trace costs differ from ledger in {row['run']}")
     return main, aux
+
+
+def handoff_counts(row, trace):
+    if not row["summary_calls"]:
+        return Counter()
+    summary = trace.get("summary_usage", {})
+    counts = summary.get("handoff_status_counts")
+    if trace.get("integrity") not in ("verified","partial") or counts is None:
+        return None
+    if (set(counts) - set(HANDOFF_STATUSES) or any(type(n) is not int or n < 0 for n in counts.values())
+            or sum(counts.values()) != summary["settled"] or summary["settled"] != row["summary_calls"]):
+        raise ValueError(f"Inconsistent summary handoff counts in {row['run']}")
+    return Counter(counts)
+
+
+def handoff_text(counts):
+    return "—" if counts is None else " / ".join(str(counts.get(k,0)) for k in HANDOFF_STATUSES)
 
 
 def frozen_rows(original, previous):
@@ -210,6 +232,7 @@ def rescore_section(cells,new,store):
 def render(result, traces, baseline, previous, new, store=STORE):
     cases = {("runtime",i,"full") for i in previous} | {("paired",i,p) for i in new for p in ("full","mask")}
     cases |= {("summary",i,"summary") for i in new[:2]} | {("summary-check",previous[0],"summary")}
+    cases |= {("summary-length",i,"summary-2048") for i in new[:2]}
     cases.add(("candidate",previous[0],"runtime-candidate"))
     if "psf__requests-3362" in new:
         cases |= {("requests-regrade","psf__requests-3362",p+"-regrade") for p in ("full","mask")}
@@ -237,13 +260,15 @@ def render(result, traces, baseline, previous, new, store=STORE):
     paired = []
     for i,(left,right) in zip(new,new_pairs):
         third = cells.get(("summary",i,"summary"))
+        exploratory = cells.get(("summary-length",i,"summary-2048"))
         both = all(r and r.get("state")=="finished" and not r.get("uncertain") for r in (left,right))
         diff = (right["usage"]["prompt_tokens"]-left["usage"]["prompt_tokens"]) if both else None
         cost_delta = (Decimal(right["estimated_cny"])-Decimal(left["estimated_cny"])) if both and all(
             r.get("estimated_cny") is not None for r in (left,right)) else None
         paired.append([i,score(left),score(right),score(third) if i in new[:2] else "未列入补充批次",
+                       score(exploratory) if i in new[:2] else "—",
                        diff,money(cost_delta)])
-    sections += ["## 新题配对",table(["实例","Full","Observation Masking","LLM Summarization",
+    sections += ["## 新题配对",table(["实例","Full","Observation Masking","LLM Summarization","探索性 Summary 2048",
                                         "Mask − Full 输入 Token","Mask − Full ¥"],paired)]
     comparison = [["历史基线 → Reliable Full",*transitions(base_pairs)],["Full → Mask",*transitions(new_pairs)]]
     if any(k[0]=="summary" for k in cells):
@@ -254,7 +279,8 @@ def render(result, traces, baseline, previous, new, store=STORE):
             if i == "psf__requests-3362" and summary:
                 full = cells.get(("requests-regrade",i,"full-regrade"))
                 if not (full and full.get("applied_prediction_verified") and
-                        all(clean_requests_probe(store/str(r["run"]),i) for r in (full,summary))):
+                        clean_requests_probe(store/str(full["run"]),i) and
+                        (summary.get("status")=="empty_patch" or clean_requests_probe(store/str(summary["run"]),i))):
                     full = None
             matched.append((full,summary))
         comparison.append(["同评分环境 Full → Summary",*transitions(matched)])
@@ -276,11 +302,14 @@ def render(result, traces, baseline, previous, new, store=STORE):
         done = [r for r in rows if r["state"]=="finished"]
         counters, summary_usage = Counter(), Counter()
         main_costs, aux_costs, term, trace_states = [], [], Counter(), Counter()
+        run_handoffs = []
         changed, linked, missing, masked_failures = 0,0,0,0
         for r in done:
             counters.update(r["usage"])
             summary_usage.update(r["summary_usage"])
             tr = by_run.get(str(r["run"]),{})
+            counts = handoff_counts(r,tr) if wave.startswith("summary") else None
+            run_handoffs.append(counts)
             trace_states[tr.get("integrity","缺失")] += 1
             if tr.get("integrity")=="verified":
                 if tr.get("first_changed_agent_call") is not None:
@@ -296,7 +325,8 @@ def render(result, traces, baseline, previous, new, store=STORE):
             u = r["usage"]
             individual.append([r["instance"],label,score(r),r["termination"],f'{u["prompt_tokens"]:,} / {u["completion_tokens"]:,}',
                                r["peak_prompt"],rate(u["prompt_cache_hit_tokens"],u["prompt_tokens"]),
-                               f'{r["model_calls"]} / {r["summary_calls"]} / {r["tool_calls"]}',money(r["estimated_cny"]),
+                               f'{r["model_calls"]} / {r["summary_calls"]} / {r["tool_calls"]}',handoff_text(counts),
+                               money(r["estimated_cny"]),
                                r["workflow_seconds"],r["runner_seconds"]])
         columns = ["prompt_tokens","completion_tokens","prompt_cache_hit_tokens"]
         inp,out,hit = [counters[k] for k in columns]
@@ -310,13 +340,15 @@ def render(result, traces, baseline, previous, new, store=STORE):
                           sum(r["rounded_job_minutes"] for r in done),sum(r["held_minutes"] for r in rows)])
         signals.append([label,", ".join(f"{k}={v}" for k,v in sorted(term.items())),
                         ", ".join(f"{k}={v}" for k,v in sorted(trace_states.items())),changed,
-                        f"{missing}/{linked}" if linked else "—", masked_failures])
+                        f"{missing}/{linked}" if linked else "—", masked_failures,
+                        handoff_text(sum(run_handoffs,Counter())) if run_handoffs and None not in run_handoffs else "—"])
     sections += ["## 结果分母",table(["组别","预定","派发记录","已结束","可判","确认解决/预定","解决/派发","解决/可判","空补丁","基础设施失败","已结束但不可判"],outcomes),
                  "派发记录包括尚待对账的意图。基础设施失败包含在最后一列。任一工作流的 success 仅表示作业成功结束。",
                  "## 真实用量",table(["组别","总输入 / 输出 Token","含摘要输入 / 输出","缓存命中","总费用 ¥","统一峰价等值 ¥","主模型 ¥","摘要 ¥","摘要延迟秒","Runner 秒","逐作业进位分","预算占用分"],resources),
                  "费用按服务端用量和时段计算，完整计价未知记为 —。峰价等值统一按每百万命中、未命中与输出 Token 的 0.04、2、8 元换算，可区分时段折扣和策略开销。摘要占总用量的一部分。Runner 秒取作业起止时长，逐作业进位是账单估计，预算占用另含安全余量及未完成预留。",
-                 "## 每次运行",table(["实例","条件","官方结果","终止","输入 / 输出","单轮输入峰值","缓存命中","请求/含摘要/工具","费用 ¥","端到端秒","Runner 秒"],individual),
-                 "## 轨迹诊断计数",table(["组别","终止状态","轨迹核验","实际改变发送历史的运行","后续动作引用在视图缺失/已关联","外层成功但管道阶段失败"],signals),
+                 "## 每次运行",table(["实例","条件","官方结果","终止","输入 / 输出","单轮输入峰值","缓存命中","请求/含摘要/工具","交接使用/截断/未见使用/未核实","费用 ¥","端到端秒","Runner 秒"],individual),
+                 "摘要交接按辅助请求计数。交接使用要求在后续主请求中找到相同摘要，截断要求响应长度、输出上限与退出证据相符。已接受但未见后续使用、证据不足的请求各自单列。",
+                 "## 轨迹诊断计数",table(["组别","终止状态","轨迹核验","实际改变发送历史的运行","后续动作引用在视图缺失/已关联","外层成功但管道阶段失败","交接使用/截断/未见使用/未核实"],signals),
                  "引用依据路径、符号等字面关联。轨迹计数限于通过核验的请求视图。关联缺失无法单独证明该信息在后续决策中具有因果作用。",
                  f'阶段保守剩余额度 ¥{result["remaining_reservation_cny"]}，Runner {result["remaining_reservation_minutes"]} 分钟。']
     audit = cells.get(("candidate",previous[0],"runtime-candidate"))

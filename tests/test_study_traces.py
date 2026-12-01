@@ -12,6 +12,34 @@ from scripts.study_traces import analyze, paired_paths
 
 
 class StudyTraceTests(unittest.TestCase):
+    def test_summary_rejection_requires_matching_provider_and_terminal_evidence(self):
+        prompt = [{"role":"user", "content":"snapshot"}]
+        error = "Invalid or incomplete summary response"
+        for policy, cap in (("summary",768), ("summary-2048",2048)):
+            body = {"messages":prompt, "max_tokens":cap}
+            reserve = {"call":1, "event":"reserved", "purpose":"summary", "max_tokens":cap,
+                       "wire_sha256": hashlib.sha256(compact(body)).hexdigest(),
+                       "prompt_message_bytes_by_role":{"user":len(compact(prompt[0]))}}
+            settled = {"call":1, "event":"settled", "purpose":"summary","response_id":"local",
+                       "latency_seconds":0.1, "cost_estimate_cny":"0.001", "finish_reason":"length",
+                       "usage":{"prompt_tokens":8, "completion_tokens":cap, "total_tokens":cap+8,
+                                "prompt_cache_hit_tokens":0, "prompt_cache_miss_tokens":8}}
+            trajectory = {"info":{"exit_status":"ValueError"}, "messages":[
+                {"role":"exit", "content":error, "extra":{"exit_status":"ValueError"}}]}
+            for terminal, expected in ((error, "rejected_output_limit"), ("different", "unverified_missing")):
+                with self.subTest(policy=policy, expected=expected), tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp)/"fixture.zip"
+                    with ZipFile(path,"w") as archive:
+                        view = {"call":1,"purpose":"summary","payload":body}
+                        archive.writestr("request_views.jsonl.gz",gzip.compress(compact(view)+b"\n"))
+                        archive.writestr("trajectory.json",json.dumps(trajectory))
+                        archive.writestr("status.json",json.dumps({"exit_status":"ValueError","error":terminal}))
+                        archive.writestr("model_calls.jsonl","\n".join(map(json.dumps,[reserve,settled])))
+                    result = analyze(path,policy,ProxyTokenizer())
+                    self.assertEqual(result["summary_usage"]["handoff_status_counts"],{expected:1})
+                    self.assertEqual(result["integrity"], "verified" if terminal == error else "partial")
+                    self.assertEqual(result["summary_usage"]["output_tokens"],cap)
+
     def test_divergence_can_precede_masking(self):
         base = dict(wave="paired", instance="fixture", integrity="verified")
         def arm(policy, commands, changed):

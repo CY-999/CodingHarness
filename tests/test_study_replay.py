@@ -6,10 +6,12 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from harness.context import FullHistory, make_policy
-from harness.replay import bash_schema, payload_for, replay, sha256, wire_messages
+from harness.replay import ProxyTokenizer, bash_schema, payload_for, replay, sha256, wire_messages
 from scripts.deepseek_model import compact
+from scripts.study_traces import analyze
 
 
 def study_fixture(path, name):
@@ -34,7 +36,8 @@ def study_fixture(path, name):
                  "prompt_cache_hit_tokens":20, "prompt_cache_miss_tokens":80}
         reply = {"id":f"response-{call}", "choices":[{"finish_reason":"stop", "message":output}], "usage":usage}
         ledger.extend([reserve, {"event":"settled", "purpose":purpose, "call":call, "usage":usage,
-                                 "response_id":reply["id"], "cost_estimate_cny":"0.001"}])
+                                 "response_id":reply["id"], "cost_estimate_cny":"0.001",
+                                 "finish_reason":"stop", "latency_seconds":0.01}])
         return reply
 
     class Offline:
@@ -66,7 +69,7 @@ def study_fixture(path, name):
 
 class StudyReplayTests(unittest.TestCase):
     def test_archived_mask_and_recursive_summary(self):
-        for name in ("mask","summary"):
+        for name in ("mask","summary","summary-2048"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as root:
                 folder = Path(root)
                 study_fixture(folder/"inference-evidence", name)
@@ -77,9 +80,17 @@ class StudyReplayTests(unittest.TestCase):
                 self.assertEqual(len(actual["steps"]),16)
                 self.assertTrue(all(s["selected_matches_recorded"] for s in actual["steps"]))
                 self.assertIsNone(alternate["steps"][-1]["selected_actual"])
-                self.assertEqual(actual["matched_settlement_state"]["input_tokens"], 1700 if name=="summary" else 1600)
-                self.assertEqual(len(actual["auxiliary_requests"]),1 if name=="summary" else 0)
-                if name=="summary":
+                self.assertEqual(actual["matched_settlement_state"]["input_tokens"], 1600 if name=="mask" else 1700)
+                self.assertEqual(len(actual["auxiliary_requests"]),0 if name=="mask" else 1)
+                if name!="mask":
+                    self.assertEqual(actual["auxiliary_requests"][0]["max_tokens"], 768 if name=="summary" else 2048)
+                    with ZipFile(folder/"trace.zip", "w") as z:
+                        for file in (folder/"inference-evidence").iterdir():
+                            z.write(file, file.name)
+                    diagnosis = analyze(folder/"trace.zip", name, ProxyTokenizer())
+                    self.assertEqual(diagnosis["summary_usage"]["handoff_status_counts"], {"accepted_used":1})
+                    self.assertEqual(next(r["first_main_call_with_handoff"] for r in diagnosis["rounds"]
+                                          if r["purpose"]=="summary"),17)
                     log = folder/"inference-evidence/context.jsonl"
                     event = json.loads(log.read_bytes())
                     event["source_sha256"]="wrong"

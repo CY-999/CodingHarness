@@ -35,6 +35,55 @@ class Scheduling(unittest.TestCase):
                 study.reserve([prior],"a","mask","paired","sha")
         study.reserve([finished(held_cny="6.02",held_minutes=258)],"a","mask","paired","sha")
 
+    def test_length_check_reserves_both_original_instances_before_first_dispatch(self):
+        first, second = study.tasks("summary-length")
+        self.assertEqual([first, second], [(i,"summary-2048") for i,_ in study.tasks("summary")])
+        for prior in (finished(held_cny="6.03"), finished(held_minutes=259)):
+            with self.subTest(prior=prior), self.assertRaisesRegex(RuntimeError,"Insufficient"):
+                study.reserve([prior],*first,"summary-length","sha")
+        rows = [finished(held_cny="6.02",held_minutes=258)]
+        row = study.reserve(rows,*first,"summary-length","sha")
+        row["state"] = "finished"
+        with self.assertRaisesRegex(ValueError,"Duplicate"):
+            study.reserve(rows,*first,"summary-length","sha")
+        study.reserve(rows,*second,"summary-length","sha")
+        self.assertEqual(study.available(rows),(Decimal(0),0))
+        with self.assertRaisesRegex(ValueError,"Unregistered"):
+            study.reserve([],"other",first[1],"summary-length","sha")
+
+    def test_length_check_verifies_both_archived_cutoffs_and_absence_of_handoffs(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            rows = [finished(instance=i,policy=p,wave="summary",run=n,sha="a",summary_calls=1,uncertain=False)
+                    for n,(i,p) in enumerate(study.tasks("summary"),1)]
+            def archive(row, reason="length", accepted=False, settled=True):
+                folder = root / str(row["run"])
+                folder.mkdir(exist_ok=True)
+                path = folder/"inference-evidence.zip"
+                evidence = [dict(event="reserved",purpose="summary",call=3,max_tokens=768)]
+                if settled:
+                    evidence.append(dict(event="settled",purpose="summary",call=3,finish_reason=reason,
+                                         usage={"completion_tokens":768}))
+                with ZipFile(path,"w") as z:
+                    z.writestr("status.json",json.dumps(dict(instance_id=row["instance"],study_policy="summary",
+                               model_calls=3,exit_status="ValueError",error="Invalid or incomplete summary response")))
+                    z.writestr("model_calls.jsonl","\n".join(json.dumps(e) for e in evidence))
+                    if accepted:
+                        z.writestr("context.jsonl",json.dumps(dict(event="summary",summary="handoff")))
+                study.save(folder/"collection.json",dict(complete=True,identity=dict(repo=study.REPO,run_id=row["run"],
+                           workflow=study.WORKFLOW,head_sha="a",attempt=1),sha256={path.name:hashlib.sha256(path.read_bytes()).hexdigest()}))
+            archive(rows[0])
+            with self.assertRaises(RuntimeError):
+                study.require_truncated_summaries(rows[:1],root)
+            for bad in (dict(reason="stop"), dict(accepted=True), dict(settled=False)):
+                archive(rows[1],**bad)
+                with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                    study.require_truncated_summaries(rows,root)
+            archive(rows[1])
+            study.require_truncated_summaries(rows,root)
+            with self.assertRaises(RuntimeError):
+                study.require_truncated_summaries([rows[0],dict(rows[1],uncertain=True)],root)
+
     def test_candidate_zero_cost_separate_time_and_patch_equality(self):
         rows = [finished(held_cny="8",held_minutes=288)]
         row = study.reserve(rows,"issue","runtime-candidate","candidate","abc")
