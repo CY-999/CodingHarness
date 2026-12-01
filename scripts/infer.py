@@ -1,0 +1,194 @@
+"""Run the pinned mini-SWE-agent loop on one predeclared, issue-only input."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import tarfile
+import tempfile
+import time
+
+
+ROOT = Path(__file__).resolve().parents[1]
+EVIDENCE = ROOT / "inference-evidence"
+PREDICTION = ROOT / "prediction" / "prediction.jsonl"
+
+
+def write_json(path, record, *, secret):
+    # Also used for predictions: one JSON object per line is valid JSONL.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(record, ensure_ascii=False, default=str)
+    temp = path.with_suffix(".tmp")
+    temp.write_text(text.replace(secret, "[REDACTED]") + "\n", encoding="utf-8")
+    temp.replace(path)
+
+
+def git_snapshot(task, directory):
+    """Fetch just the public base commit. No working-tree code runs on the runner."""
+    repo = task["repo"]
+    commit = task["base_commit"]
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or not re.fullmatch(r"[a-f0-9]{40}", commit):
+        raise ValueError("Invalid public source coordinates")
+    git = ["git", "--git-dir", str(directory)]
+    subprocess.run(["git", "init", "--bare", "--quiet", str(directory)], check=True)
+    subprocess.run(git + ["fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules",
+                           f"https://github.com/{repo}.git", commit], check=True, timeout=120)
+    subprocess.run(git + ["update-ref", "refs/heads/base", commit], check=True)
+    subprocess.run(git + ["symbolic-ref", "HEAD", "refs/heads/base"], check=True)
+    if subprocess.check_output(git + ["rev-list", "--count", "--all"], text=True).strip() != "1":
+        raise RuntimeError("Source snapshot has extra history")
+    (directory / "FETCH_HEAD").unlink()
+    subprocess.run(git + ["config", "core.bare", "false"], check=True)
+
+
+def run_task(task, key, directory):
+    import yaml
+    from minisweagent import __version__, package_dir
+    from minisweagent.agents.default import DefaultAgent
+    from minisweagent.environments.docker import DockerEnvironment
+    from minisweagent.exceptions import Submitted
+    from deepseek_model import DeepSeekModel, MODEL
+
+    if __version__ != "2.4.6":
+        raise RuntimeError("Unexpected mini-SWE-agent version")
+    config = yaml.safe_load((package_dir / "config/benchmarks/swebench.yaml").read_text())
+    if config["environment"]["environment_class"] != "docker":
+        raise RuntimeError("Upstream benchmark environment changed")
+    image = f'{task["image"]}@{task["image_digest"]}'
+    source = directory / "snapshot.git"
+    git_snapshot(task, source)
+    image_config = json.loads(subprocess.check_output(["docker", "image", "inspect", image]))[0]
+    if image_config["Os"] != "linux" or image_config["Architecture"] != "amd64" or image_config["Config"].get("Volumes"):
+        raise RuntimeError("Image platform or declared volumes violate the execution policy")
+
+    class RecordedDocker(DockerEnvironment):
+        tool_calls = 0
+
+        def execute(self, action, cwd="", *, timeout=None):
+            self.tool_calls += 1
+            event = {"index": self.tool_calls, "command": action["command"], "time_unix": time.time()}
+            start = time.monotonic()
+            try:
+                result = super().execute(action, cwd, timeout=timeout)
+                event.update(returncode=result["returncode"], exception=result["exception_info"],
+                             output_characters=len(result["output"]))
+                return result
+            except Submitted as submitted:
+                event.update(returncode=0, submitted=True,
+                             output_characters=len(submitted.messages[0].get("content", "")))
+                raise
+            finally:
+                event["elapsed_seconds"] = round(time.monotonic() - start, 3)
+                with (EVIDENCE / "tools.jsonl").open("a", encoding="utf-8") as out:
+                    out.write(json.dumps(event, ensure_ascii=False).replace(key, "[REDACTED]") + "\n")
+
+    class RecordedAgent(DefaultAgent):
+        # Keep upstream step/query/execute/termination intact. Checkpoint at
+        # every upstream save, including format errors and interrupted runs.
+        def save(self, path=None, *extra_dicts):
+            data = self.serialize(*extra_dicts)
+            write_json(EVIDENCE / "trajectory.json", data, secret=key)
+            return data
+
+    model = DeepSeekModel(api_key=key, ledger_path=EVIDENCE / "model_calls.jsonl",
+                          max_calls=49 if task["role"] == "smoke" else 50, budget_cny="0.99",
+                          observation_template=config["model"]["observation_template"],
+                          format_error_template=config["model"]["format_error_template"])
+    # The original image may contain Git history and root-owned setup scripts.
+    # Overlay an empty testbed and home. Only the isolated base Git tree is copied in.
+    env_vars = {k: v for k, v in config["environment"]["env"].items() if k != "BASH_ENV"}
+    env_vars.update(HOME="/root", CONDA_DEFAULT_ENV="testbed", CONDA_PREFIX="/opt/miniconda3/envs/testbed",
+                    PATH="/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/bin:/usr/local/bin:/usr/bin:/bin")
+    env = RecordedDocker(image=image, cwd="/testbed", executable="docker", env=env_vars, forward_env=[],
+                         interpreter=["timeout", "-k", "2s", "45s", "bash", "-c"], timeout=50,
+                         container_timeout="12m", run_args=[
+                             "--rm", "--pull=never", "--network=none", "--read-only",
+                             "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=256",
+                             "--cpus=2", "--memory=4g", "--memory-swap=4g",
+                             "--tmpfs", "/testbed:rw,exec,nosuid,nodev,size=1g",
+                             "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=256m",
+                             "--tmpfs", "/root:rw,nosuid,nodev,size=64m",
+                             "--tmpfs", "/home:rw,nosuid,nodev,size=16m",
+                             "--entrypoint", "/usr/bin/env",
+                         ])
+    container = env.container_id
+    start = time.monotonic()
+    status = {"instance_id": task["instance_id"], "base_commit": task["base_commit"], "image": image}
+    result = ""
+    try:
+        inspect = json.loads(subprocess.check_output(["docker", "inspect", container]))[0]
+        host = inspect["HostConfig"]
+        if host["Privileged"] or host["NetworkMode"] != "none" or host["Binds"] or any(
+            mount["Type"] != "tmpfs" for mount in inspect["Mounts"]
+        ):
+            raise RuntimeError("Container isolation check failed")
+        archive = directory / "snapshot.tar"
+        with tarfile.open(archive, "w") as stream:
+            stream.add(source, arcname=".git")
+        with archive.open("rb") as stream:
+            subprocess.run(["docker", "exec", "-i", container, "tar", "--no-same-owner", "-xf", "-",
+                            "-C", "/testbed"], stdin=stream, check=True, timeout=90)
+        subprocess.run(["docker", "exec", container, "git", "reset", "--hard", "--quiet", "HEAD"], check=True)
+        head = subprocess.check_output(["docker", "exec", container, "git", "rev-parse", "HEAD"], text=True)
+        if head.strip() != task["base_commit"]:
+            raise RuntimeError("Container HEAD differs from the frozen base")
+        agent = RecordedAgent(model, env, **(config["agent"] | {
+            "step_limit": 50, "cost_limit": 0, "wall_time_limit_seconds": 480,
+        }))
+        info = agent.run(task["problem_statement"])
+        result = info.get("submission") or ""
+        status["exit_status"] = info.get("exit_status")
+    except Exception as exc:
+        status.update(exit_status=type(exc).__name__, error=str(exc)[:600])
+        raise
+    finally:
+        status.update(tool_calls=env.tool_calls, model_calls=model.calls,
+                      cost_upper_cny=str(model.cost_upper_cny), elapsed_seconds=round(time.monotonic()-start, 3))
+        write_json(EVIDENCE / "status.json", status, secret=key)
+        write_json(PREDICTION, {"instance_id": task["instance_id"], "model_name_or_path": MODEL,
+                                "model_patch": result}, secret=key)
+        subprocess.run(["docker", "rm", "-f", container], check=True, stdout=subprocess.DEVNULL, timeout=30)
+        env.container_id = None
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("instance_id")
+    task_id = parser.parse_args().instance_id
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_OS") != "Linux":
+        raise SystemExit("Inference is restricted to the Ubuntu Actions job")
+    key = os.environ.pop("DEEPSEEK_API_KEY", "")
+    if not key:
+        raise SystemExit("DEEPSEEK_API_KEY is missing")
+    start = time.monotonic()
+    manifest = json.loads((ROOT / "experiments/tasks.json").read_text(encoding="utf-8"))
+    task, = [entry for entry in manifest["tasks"] if entry["instance_id"] == task_id]
+    EVIDENCE.mkdir(exist_ok=True)
+    if PREDICTION.exists() or any((EVIDENCE / x).exists() for x in ("trajectory.json", "model_calls.jsonl", "status.json")):
+        raise SystemExit("Refusing to replace a previous task run")
+    with tempfile.TemporaryDirectory(prefix="mini-control-") as temporary:
+        # Remove CI credentials before any imports or subprocess. Docker and
+        # Git use a fresh home with no credential helpers configured by checkout.
+        path = os.environ["PATH"]
+        os.environ.clear()
+        os.environ.update(PATH=path, HOME=temporary, LANG="C.UTF-8", GIT_TERMINAL_PROMPT="0",
+                          GIT_CONFIG_NOSYSTEM="1", MSWEA_SILENT_STARTUP="1",
+                          MSWEA_GLOBAL_CONFIG_DIR=str(Path(temporary) / "mini-config"))
+        def interrupted(_signum, _frame):
+            raise InterruptedError("Controller was terminated")
+        signal.signal(signal.SIGTERM, interrupted)
+        try:
+            run_task(task, key, Path(temporary))
+        except Exception as exc:
+            if not (EVIDENCE / "status.json").exists():
+                write_json(EVIDENCE / "status.json", {"instance_id": task_id, "exit_status": type(exc).__name__,
+                           "error": str(exc)[:600], "elapsed_seconds": round(time.monotonic()-start, 3)}, secret=key)
+            # Error bodies can include request echoes. No traceback in the Actions console.
+            raise SystemExit(f"Isolated inference failed ({type(exc).__name__}); see private evidence") from None
+
+
+if __name__ == "__main__":
+    main()
