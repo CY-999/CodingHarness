@@ -119,7 +119,14 @@ def evidence(folder, row, vocab):
     q = t["tools"]
     repeated = q["exact_command_repeats"]
     with ZipFile(path) as z:
-        trajectory = json.loads(z.read("trajectory.json"))["messages"]
+        record = json.loads(z.read("trajectory.json"))
+        status = json.loads(z.read("status.json"))
+        config = record["info"]["config"]
+        contract = {"base_commit":status["base_commit"],"image":status["image"],"runtime_options":status["runtime_options"],
+                    "agent_limits":{k:config["agent"][k] for k in ("step_limit","cost_limit","wall_time_limit_seconds")},
+                    "model_limits":{k:config["model"][k] for k in ("model_name","max_tokens","context_upper_limit","per_task_budget_cny","max_calls")},
+                    "environment_timeout":config["environment"]["timeout"]}
+        trajectory = record["messages"]
         tools = [json.loads(line) for line in z.read("tools.jsonl").splitlines()] if "tools.jsonl" in z.namelist() else []
         with gzip.open(z.open("request_views.jsonl.gz"),"rt", encoding="utf8") as f:
             audit = view_metrics(trajectory,tools,[json.loads(line) for line in f])
@@ -127,7 +134,8 @@ def evidence(folder, row, vocab):
             "actions":[r["action_batch_sha256"] for r in t["rounds"]], "first_wire":t["rounds"][0]["wire_sha256"] if t["rounds"] else None,
             "low_yield":sum(r["same_rendered_output"] is True and not r["intervening_possible_write"] for r in repeated),
             "revisits":len(q["literal_file_revisits"]), "possible_writes":len(q["possible_write_indices"]),
-            "markers":audit["markers"],"view_audit":audit,"models":t["returned_models"],"fingerprints":t["provider_fingerprints"],
+            "markers":audit["markers"],"view_audit":audit,"run_contract":contract,
+            "models":t["returned_models"],"fingerprints":t["provider_fingerprints"],
             "linked_evidence":t["linked_evidence"]}
 
 
@@ -150,7 +158,7 @@ def measure(row, folder, vocab):
     d=diagnostics(folder,row["instance"])
     result.update(candidate_bytes=d["candidate_bytes"],local_test_states=d["local_test_states"],
                   official_test_counts=d["official_test_counts"],flags=d["official_flags"])
-    if row.get("status") not in SCORED or z["integrity"]!="verified":
+    if row.get("status")!="resolved" or z["integrity"]!="verified":
         result["failure_archives"] = [name for name in ("inference-evidence.zip","evaluation.zip","job-logs.zip")
                                       if (folder/name).is_file()]
     return result
@@ -180,8 +188,14 @@ def comparison(rows,group,ids,policy,baseline):
         delta["solved"]=int(b["status"]=="resolved")-int(a["status"]=="resolved") if valid else None
         steps=zip(a.get("actions",[]),b.get("actions",[]))
         divergence=next((i for i,(x,y) in enumerate(steps,1) if x!=y),None)
+        contract_changes = (sorted(k for k in a["run_contract"].keys() | b["run_contract"].keys()
+                                   if a["run_contract"].get(k)!=b["run_contract"].get(k))
+                            if a.get("run_contract") and b.get("run_contract") else None)
         samples.append(dict(instance=instance,deltas=delta,
             same_initial_request=(a["first_wire"]==b["first_wire"]) if a.get("first_wire") and b.get("first_wire") else None,
+            changed_run_settings=contract_changes,
+            same_returned_models=(a["models"]==b["models"] if a.get("models") and b.get("models") else None),
+            same_returned_fingerprints=(a["fingerprints"]==b["fingerprints"] if a.get("fingerprints") and b.get("fingerprints") else None),
             first_distinct_action=divergence, first_candidate_change=b.get("first_changed")))
     summary={}
     for metric in ("solved",*METRICS):
@@ -239,7 +253,8 @@ def render(data):
         total=lambda k: sum(r[k] for r in g) if all(r.get(k) is not None for r in g) else None
         lines.append([wave,policy,len(g),sum(r["status"]=="resolved" for r in g),sum(r["status"] in SCORED for r in g),
                       sum(r["empty_patch"] is True for r in g),total("model_calls"),total("tool_calls"),total("low_yield"),
-                      total("input"),total("output"),total("miss"),f'{total("hit")/total("input"):.1%}' if total("input") else "—",
+                      total("input"),total("output"),total("miss"),f'{total("hit")/total("input"):.1%}'
+                      if total("input") and total("hit") is not None else "—",
                       fmt(total("cny")),total("rounded_job_minutes")])
     blocks+=["## 分组总量",table(["批次","策略","完成","解决","可判","空提交","请求","工具","低收益代理","输入","输出",
                                  "未命中","命中率","费用 ¥","Runner 进位分"],lines)]
@@ -270,7 +285,7 @@ def render(data):
                  "单纯追加校验提示仍计原反馈正文完整保留。原始工具流及模型可见正文分别保留于私有运行的 tools.jsonl 和 trajectory.json 中。"]
     failed=[r for r in rows if r.get("failure_archives") is not None]
     if failed:
-        blocks+=["## 异常运行证据",table(["批次","实例","运行","官方结果","轨迹核验","私有归档"],[
+        blocks+=["## 未解决及异常运行证据",table(["批次","实例","运行","官方结果","轨迹核验","私有归档"],[
             [r["wave"],r["instance"],r["run"],r["status"],r["integrity"],", ".join(r["failure_archives"]) or "无归档"] for r in failed]),
             "逐步失败输出保留在对应运行的原始归档中。用量证据不足显示为 —，已知部分结算量保存在 results.json 的 settled_usage。"]
     for c in data["contrasts"]:
@@ -278,7 +293,8 @@ def render(data):
                 for k,v in c["summary"].items()]
         blocks += [f"## {c['group']} 的 {c['candidate']} 减 {c['control']}",table(
             ["指标","完整配对数","配对差总和","逐题差中位数","任意剔除一题后的总差范围"],values)]
-    blocks.append("每个配对的首请求一致性、命令分歧轮次、运行指纹、验证状态及评测用例计数保存在本地 results.json。")
+    blocks.append("每个配对在 results.json 中保存基线提交、镜像、Runtime 选项、模型及任务限制的差异，首请求一致性、模型版本与服务端指纹一致性，"
+                  "以及首次不同的命令批和首次改写请求。历史对照来自不同时间的独立采样，完全相同的初始请求仍可能得到不同决策。")
     return "\n\n".join(blocks)+"\n"
 
 

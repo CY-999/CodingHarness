@@ -41,7 +41,7 @@ env:
   LITELLM_LOCAL_MODEL_COST_MAP: 'True'
 jobs:
   inference:
-    if: github.run_attempt == 1 && github.sha == inputs.expected_sha
+    if: github.event.repository.private && github.run_attempt == 1 && github.sha == inputs.expected_sha
     runs-on: ubuntu-24.04
     timeout-minutes: 11
     steps:
@@ -92,7 +92,7 @@ jobs:
           retention-days: 3
   evaluation:
     needs: inference
-    if: always() && !cancelled() && github.run_attempt == 1 && needs.inference.result != 'skipped'
+    if: always() && !cancelled() && github.event.repository.private && github.run_attempt == 1 && github.sha == inputs.expected_sha && needs.inference.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
