@@ -310,6 +310,10 @@ def rescore_environment(path, instance, run, label, environment):
                 failures.extend(test["failure"])
         check["test_counts"] = counts
         if instance == rs.REQUESTS_REVIEW:
+            summary = re.findall(rb"\b(\d+) failed, (\d+) passed\b", raw)
+            if summary:
+                failed, passed = summary[-1]
+                check["pytest_summary"] = {"failed": int(failed), "passed": int(passed)}
             note = zip_json(path,prefix+"environment.json")
             if not note:
                 return check
@@ -422,7 +426,7 @@ def build():
 
 def render(d):
     blocks=["# 封存 60 题逐例结果","A 与 B 分别为独立的原始基线、Reliable Runtime 推理。C 和 A+ 在相同轨迹上应用冻结的兜底规则。"
-            "每个作业链接对应原推理及独立官方评分。"]
+            "评分链接指向主表采用的作业。原推理、逐轮复验及其摘要见机读数据与文末复验表。"]
     def cell(row,arm,key):
         r=row["runs"].get(arm,{})
         score=row["outcomes"][key]

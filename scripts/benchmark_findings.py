@@ -328,6 +328,16 @@ def render(results, audit):
         blocks.extend(["## 原预测的环境复验", explanations +
             "每次复验使用同一原预测，模型调用增量为零。主分析保留已有可判原成绩，原基础设施异常由最新一轮环境合格、"
             "且官方证据完备的复验补齐。各轮均独立列出，作业分钟按批次计一次。",rescore_table(results)])
+        for review in results["rescores"]:
+            if review.get("environment") != "requests-session-ca":
+                continue
+            checks = review["environment_checks"].values()
+            counts = {(s["pytest_summary"]["passed"], s["pytest_summary"]["failed"]) for s in checks
+                      if s.get("pytest_summary")}
+            if len(counts) == 1 and all(s.get("pytest_summary") for s in checks):
+                passed, failed = counts.pop()
+                blocks.append(f"Requests 最终复验的两臂均记录 pytest 通过 {passed} 项、失败 {failed} 项。"
+                              "上表的官方解决状态只采用已登记的目标和回归用例。")
     samples = []
     for phase, label in (("inference", "推理及镜像准备"), ("active_grading", "主动预测评分"),
                          ("fallback_grading", "新增兜底预测评分")):
