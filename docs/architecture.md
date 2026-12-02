@@ -1,4 +1,4 @@
-# PatchLedger 架构与上游基线
+# Architecture and Upstream Baseline
 
 PatchLedger 以 mini-SWE-agent 2.4.6 执行循环为基础。Windows 控制器登记任务、预留总预算、调度 GitHub Actions 并回收加密证据。Ubuntu Runner 上的推理控制进程持有模型密钥；模型请求的命令在只包含公开基线提交的独立 Docker 容器内执行。Agent 退出后，交付器优先使用主动提交，也可以从可信终态选出补丁。随后关闭推理容器，在同一 Runner 的独立检出目录、进程环境和新容器中进行官方评分。[正式协议](../experiments/benchmark-protocol.md) · [预算与兜底交付](benchmark-delivery.md)
 
@@ -9,7 +9,7 @@ PatchLedger 以 mini-SWE-agent 2.4.6 执行循环为基础。Windows 控制器�
 | 工作树与交付 | 控制器在容器内通过独立临时 Git 索引捕获改动，检查点记录工作树摘要和未完成动作。终态交付器读取推理证据并校验活工作树，将新增预测单独交接。[工作树采集](../harness/git_capture.py) · [检查点](../harness/checkpoint.py) · [交付器](../harness/delivery.py) |
 | 验收与研究资产 | 评分端独立读取评测数据并运行 SWE-bench 5.0.2。Full Context 是正式配置，观测屏蔽、证据选择、选择性干预与容器恢复保留为单独的可复现对照。[评分入口](../scripts/benchmark_score.sh) · [上下文结果](adaptive-results.md) · [执行恢复结果](decision-results.md) |
 
-## 原始基线实验
+## Baseline Execution
 
 基线采用 mini-SWE-agent 2.4.6 的 `DefaultAgent`、Bash 工具协议和 SWE-bench 提示模板。Windows 保存源码和实验记录，两个独立的 Ubuntu 作业分别负责推理和验收。任务选择在查看任何预测前固定。[上游源码](../upstream/mini-swe-agent/) · [任务清单](../experiments/tasks.json)
 
@@ -36,7 +36,7 @@ flowchart LR
   end
 ```
 
-## 一次决策如何完成
+## Agent Loop
 
 | 环节 | 发行版调用关系及影响 |
 |---|---|
@@ -49,7 +49,7 @@ flowchart LR
 
 [Agent 循环](../upstream/mini-swe-agent/src/minisweagent/agents/default.py) · [模型适配器](../upstream/mini-swe-agent/src/minisweagent/models/litellm_model.py) · [动作与观测](../upstream/mini-swe-agent/src/minisweagent/models/utils/actions_toolcall.py) · [Docker 环境](../upstream/mini-swe-agent/src/minisweagent/environments/docker.py) · [提示及观测模板](../upstream/mini-swe-agent/src/minisweagent/config/benchmarks/swebench.yaml) · [上游批处理](../upstream/mini-swe-agent/src/minisweagent/run/benchmarks/swebench.py)
 
-## 预测和评分的边界
+## Prediction and Scoring Boundaries
 
 推理控制进程持有模型密钥，工作目录和 Docker Socket 均不挂入任务容器。模型输出只能作为显式 Docker 环境的动作。评分作业仅接收单行预测，其三个字段为 `instance_id`、`model_name_or_path` 和 `model_patch`。独立评分作业按固定快照生成 `TestSpec`，从指定摘要拉取官方镜像，在新容器中应用预测补丁、执行官方脚本，再用官方日志解析器统计目标测试。预测模式仅从 Parquet 投影构建评测所需字段，Gold 模式才额外读取参考补丁。测试日志与评分证据由验收端加密归档，公开报告仅引用经核对的汇总。
 
@@ -59,7 +59,7 @@ flowchart LR
 
 读取结果时，应同时查看官方汇总、逐题报告及测试输出。`resolved_ids` 标识通过的任务，`unresolved_ids` 可能包含测试失败，`error_ids` 需要结合运行日志定位。空补丁会进入 `empty_patch_ids`；官方跳过该题测试，不能据此宣称完成了补丁验收。评分作业成功退出与任务解决是两个独立指标。
 
-## Runtime 扩展接口
+## Runtime Extension Points
 
 | 边界 | 扩展行为 | 验证依据 |
 | --- | --- | --- |

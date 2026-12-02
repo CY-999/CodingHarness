@@ -427,7 +427,7 @@ def build():
 
 
 def render(d):
-    blocks=["# 封存 60 题逐例结果","A 与 B 分别为独立的原始基线、Reliable Runtime 推理。C 和 A+ 在相同轨迹上应用冻结的兜底规则。"
+    blocks=["# Per-Instance Results for the Sealed Evaluation","A 与 B 分别使用原始基线和 Reliable Runtime 独立推理。C 复用 B 的轨迹，A+ 复用 A 的轨迹，两者采用同类终态交付规则。"
             "评分链接指向主表采用的作业。原推理、逐轮复验及其摘要见机读数据与文末复验表。"]
     def cell(row,arm,key):
         r=row["runs"].get(arm,{})
@@ -439,17 +439,17 @@ def render(d):
                           *[" / ".join(str(c["runs"].get(a,{}).get(k,"—")) for a in ("A","B")) for k in
                             ("model_calls","tool_calls","estimated_cny")],
                           c["runs"].get("B",{}).get("delivery",{}).get("reason") or c["reason"] or "—"] for c in d["cases"]]))
-    blocks.extend(["## 完整配对与未判边界",
+    blocks.extend(["## Paired Effects and Bounds for Missing Outcomes",
                    table(["对照","有评分的配对","新增 / 退化","差值 pp","配对 bootstrap 95% 区间","精确双侧 p","全 60 差值边界 pp"],
                          [[k,v["paired"],f"{v['gains']} / {v['losses']}",f"{v['percentage_points']:.2f}" if v["paired"] else "—",
                            str([round(x,2) for x in v["paired_bootstrap_95_pp"]]) if v["paired"] else "—",
                            f"{v['exact_mcnemar_p']:.4g}" if v["paired"] else "—",
                            str([round(x,2) for x in v["all_registered_effect_bounds_pp"]])] for k,v in d["comparisons"].items()]),
-                   "## B 减 A 的逐题资源差异",
+                   "## Paired Resource Differences Between B and A",
                    table(["指标","配对数","总差","中位数","剔除单题的总差范围"],
                          [[k,v["n"],v["sum"],v["median"]," 至 ".join(v["leave_one_out"])] for k,v in d["paired_efficiency"].items()])])
     if d["rescores"]:
-        blocks.extend(["## 原预测的独立环境复验",
+        blocks.extend(["## Independent Rescoring of Original Predictions",
             "每行对应同一原预测在该轮环境下的官方判定。合格的复验可补齐原基础设施未判项。每次作业的分钟数按整批计一次。"
             "下列补丁摘要为 SHA-256 前 12 位，完整摘要与两项作业收据均在机读数据中。",rescore_table(d)])
     return "\n\n".join(blocks)+"\n"

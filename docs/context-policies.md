@@ -1,16 +1,16 @@
-# 上下文策略及离线选择证据
+# Context Policies
 
-## 实现依据
+## Design and Prior Work
 
 - **The Complexity Trap** 在 SWE-bench Verified 上比较完整历史、观测屏蔽和递归摘要，涉及 SWE-agent、OpenHands、Qwen 与 Gemini。SWE-agent 主设置允许 250 轮，屏蔽只替换早期环境输出，保留动作和最近 10 轮。摘要每次折叠 21 轮、尾部保留 10 轮。作者报告多个长轨迹设置的单题成本降低超过一半，摘要在效率与解题能力上均未稳定胜过屏蔽。这些价格、模型、步数和任务集与本项目不同。[论文 §3–4](https://arxiv.org/html/2508.21433v3) · [作者实现](https://github.com/JetBrains-Research/the-complexity-trap/blob/main/sweagent/agent/history_processors.py) · [发布配置与结果](https://github.com/JetBrains-Research/the-complexity-trap)
 - **CoACT** 在观测写入历史时进行压缩。教师生成多个候选，以是否保持下一动作和压缩长度筛选监督样本，再训练轻量压缩器。作者在 Verified 的三个 Agent 模型上报告平均总 Token 减少 33.0%，解题表现接近未压缩模型。即时动作一致性可以用来提出证据依赖假设，单步一致仍可能伴随后续轨迹分歧。本实验仅借用行为关联的研究问题。[原论文](https://arxiv.org/abs/2607.02911) · [作者代码](https://github.com/THU-Agent/CoACT)
 - **Lost in the Middle** 在多文档问答和键值检索中发现信息位置影响访问效果。软件修复中存在代码变更、重复测试和再读取，需通过任务级干预检验相同效应，单纯计算距离不足以度量证据价值。[论文与实验设置](https://aclanthology.org/2024.tacl-1.9/)
 
-2026-12-01 核对的 DeepSeek Flash 别名映射为 V4.1-Flash-1017，公布上下文 1M、最大输出 384K。本项目沿用本地单轮 131,072 和主调用最大输出 2,048。缓存由服务端自动维护，输入、输出边界、共同前缀及长输入的固定间隔可触发前缀持久化。后续调用必须完整匹配已存前缀单元。当前每百万 Token 的高峰人民币费率为缓存命中 0.04、未命中 2、输出 8，低峰减半。项目只对实际账本中的服务端 usage 核算真实调用的估计费用。[模型与计价](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) · [当前缓存机制](https://api-docs.deepseek.com/guides/kv_cache/)
+2026-12-01 核对的 DeepSeek Flash 别名映射为 V4.1-Flash-1017，公布上下文 1M、最大输出 384K。本项目沿用本地单轮 131,072 和主调用最大输出 2,048。缓存由服务端自动维护，输入、输出边界、共同前缀及长输入的固定间隔可触发前缀持久化。后续调用必须完整匹配已存前缀单元。实验所用的每百万 Token 高峰人民币费率为缓存命中 0.04、未命中 2、输出 8，低峰减半。项目只对实际账本中的服务端 usage 核算真实调用的估计费用。[模型与计价](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) · [服务端缓存机制](https://api-docs.deepseek.com/guides/kv_cache/)
 
 SWE-Pruner 由 Agent 为本轮读取写出目标，再用轻量模型按目标选择代码行。这里可借用的实验问题是“相同观测在定位与验证阶段是否仍需相同细节”，已有固定轨迹仅能提供线索。服务侧的 SGLang RadixAttention 则展示了可共享前缀如何复用 KV 缓存。本项目能控制的是请求视图，实际命中以 DeepSeek 服务端回报为准。[SWE-Pruner](https://arxiv.org/abs/2601.16746) · [SGLang](https://proceedings.neurips.cc/paper_files/paper/2024/hash/724be4472168f31ba1c9ac630f15dec8-Abstract-Conference.html)
 
-## 请求视图
+## Request Views
 
 采用论文的滚动视图原理和 M=10 窗口。原论文主 Agent 温度为 0.8、摘要模型温度为 0。本实验的两类调用都使用非思考 DeepSeek Flash、温度 0。作者代码在旧观测占位中标出省略行数，并提供按标签保留输出的接口。本项目为所有到期工具正文使用同一占位符，按助手动作轮处理同批次的多个工具回复。论文的 SWE-agent 输入格式、最长 250 轮和 Verified 解题率不能直接换算成这里的 mini-SWE-agent Lite 结果。[论文实验设置](https://arxiv.org/html/2508.21433v3) · [作者的历史处理代码](https://github.com/JetBrains-Research/the-complexity-trap/blob/main/sweagent/agent/history_processors.py)
 
@@ -22,7 +22,7 @@ SWE-Pruner 由 Agent 为本轮读取写出目标，再用轻量模型按目标�
 
 策略只构建下一次 API 的视图。规范历史继续记录原始工具反馈和模型动作。摘要只读投影到协议的字段，检查点保存摘要、源前缀校验和、窗口和截断点。完成最初 15 个动作轮后，下次请求前首次具备摘要触发条件。后续再累积 5 轮即可再次触发。报告保留所有分配至摘要臂的任务，包括提前结束且摘要次数为零的任务。只有实际触发的运行能够验证摘要文本、辅助用量或触发后的决策。单看这部分长轨迹会引入选择偏差。[策略实现](../harness/context.py) · [协议与恢复测试](../tests/test_context_policy.py)
 
-## 窗口选择
+## Masking Window Selection
 
 仅使用五道冻结基线题中已发送的 100 次请求，对 M=5、10、15 做因果回放。先验证原始请求哈希和响应计数，再把同一历史前缀交给各策略。选参时未读取新增问题的模型预测或评分。采用论文主配置 **M=10**。相比 M=5，它多保留 27 个有后续动作词面关联的线索。相比 M=15，其离线视图的累计输入代理 Token 少约 12.0%。本组历史数据未给出这三个窗口各自的真实解题率。
 

@@ -183,18 +183,18 @@ def render(results, audit):
     n, done = results["denominator"], results["completed_runs"]
     if n != 60 or len(cases) != n or len({c["instance"] for c in cases}) != n:
         raise ValueError("Expected the sealed 60-instance cohort")
-    a, b, c = (perf[s] for s in ("A","B","C"))
+    a, b, c, a_plus = (perf[s] for s in ("A","B","C","A+"))
     count_pairs = sum(set(x["runs"]) == {"A","B"} for x in cases)
     unavailable = Counter(x["eligibility"] for x in cases if x["eligibility"] != "ready")
     repos = Counter(x["instance"].rsplit("-",1)[0].replace("__","/") for x in cases)
     largest = "、".join(f"{name}（{n} 题）" for name,n in sorted(repos.items(),key=lambda item:(-item[1],item[0]))[:3])
-    blocks = ["# 封存 SWE-bench Lite 子集的正式评测",
-        f"在预先封存的 {n} 题中，共有 {done} 次已归档作业、{count_pairs} 题具有 A、B 双臂记录。"
-        f"原始 mini-SWE-agent（A）、Reliable Runtime + Full Context（B）和增加终态兜底交付的系统（C）"
-        f"分别确认解决 **{a['confirmed_resolved']}/{n}、{b['confirmed_resolved']}/{n}、{c['confirmed_resolved']}/{n}**。"
-        f"C 有 {c['without_verdict']} 题尚无可判结果。该队列是 SWE-bench Lite 测试集的预注册子集。"
+    blocks = ["# Paired Evaluation on a Sealed SWE-bench Lite Subset",
+        f"SWE-bench Lite 测试集的预注册子集共有 {n} 题。{count_pairs} 题完成双臂推理，共 {done} 次。"
+        f"原始基线 A 和 Reliable Runtime B 的主动提交分别解决 {a['confirmed_resolved']} 和 {b['confirmed_resolved']} 题。"
+        f"对各自的原始轨迹应用同类终态交付规则后，C（复用 B）解决 {c['confirmed_resolved']} 题，"
+        f"A+（复用 A）解决 {a_plus['confirmed_resolved']} 题。"
         " [逐题记录](benchmark-cases.md) · [公开数值与补丁摘要](../experiments/benchmark-results.json)",
-        "## 官方评分与交付",
+        "## Official Scores and Delivered Predictions",
         "A 与 B 各自独立推理，模型参数、实例镜像、单任务限额和官方评分环境相同。A+ 复用 A 的轨迹，C 复用 B 的轨迹。"
         "两种兜底口径均保留主动提交，只为满足冻结完整性条件的预算终态增加预测。"
         "下表的确认率以 60 为分母；可判样本含官方空补丁。空补丁率与异常终止率以有交付记录的推理为分母。",
@@ -206,7 +206,7 @@ def render(results, audit):
         "每确认解决一题的费用将该臂全部推理费用分摊到已确认解决数，含失败和未判任务的已知费用。"
         + (f"预注册清单中有 {sum(unavailable.values())} 题在推理前被标记为受限或不可运行，仍保留在分母。"
            if unavailable else ""),
-        "## 同题转换与统计不确定性",
+        "## Paired Outcomes and Statistical Uncertainty",
         table(["对照（前者减后者）","可判配对","新增 / 回退","解决率差 pp","配对 bootstrap 95% 区间 pp","精确 McNemar 双侧 p","全 60 题差值边界 pp"],
               [[k,v["paired"],f"{v['gains']} / {v['losses']}",fmt(v["percentage_points"]),
                 interval(v["paired_bootstrap_95_pp"]),fmt(v["exact_mcnemar_p"],4),interval(v["all_registered_effect_bounds_pp"])]
@@ -217,7 +217,7 @@ def render(results, audit):
         "每种方法每题只有一条采样轨迹，A 与 B 的独立采样仍可能造成差异。C 与 B、A+ 与 A 的同轨迹比较可直接归因于交付规则。"
         f"封存题来自 {len(repos)} 个仓库，数量最多的三个为 {largest}。结论受该仓库构成、可判覆盖及单次采样影响，"
         "推广到完整 Lite 或其他模型需要独立证据。",
-        "## 推理效率、预算利用与缓存"]
+        "## Inference Cost, Token Usage, and Cache Reuse"]
     metrics = (("model_calls","模型调用",1),("tool_calls","工具执行",1),("estimated_cny","实际时段费用 ¥",5),
                ("uniform_peak_cny","统一峰价费用 ¥",5),("prompt_tokens","输入 Token",1),("completion_tokens","输出 Token",1),
                ("prompt_cache_hit_tokens","缓存命中 Token",1),("prompt_cache_miss_tokens","缓存未命中 Token",1),
@@ -237,7 +237,7 @@ def render(results, audit):
         f"A、B 的累计输入缓存命中率分别为 {percent(results['arms']['A']['cache_hit_rate'])}、{percent(results['arms']['B']['cache_hit_rate'])}。"
         "峰值输入一行列出各臂最大值与逐题中位数。端到端时长包括排队、推理、评分与归档；Runner 分钟按作业向上取整。"
         "统一峰价按每百万命中输入 ¥0.04、未命中输入 ¥2、输出 ¥8 重算；实际时段费用由已结算用量和分时费率计算。",
-        *provider_diagnostics(verified), *termination_comparison(cases), "## 兜底交付与轨迹核验"])
+        *provider_diagnostics(verified), *termination_comparison(cases), "## Terminal Delivery on Matched Trajectories"])
     fees = results["paired_efficiency"]["estimated_cny"]
     peak = results["paired_efficiency"]["uniform_peak_cny"]
     if fees["n"] and peak["n"]:
@@ -292,7 +292,7 @@ def render(results, audit):
               results["arms"]["B"]["terminations"].get(k,0)] for k in sorted(set(results["arms"]["A"]["terminations"])
               | set(results["arms"]["B"]["terminations"]))]),
         *delivery_diagnostics(cases,verified),
-        "## 代表性实例",
+        "## Case Studies",
         "按封存清单顺序，在下列实际出现的转换或终态中各取首个尚未引用的实例。选例仅用于解释已报告的逐题结果。"])
     examples = []
     for kind,case in select_examples(cases):
@@ -305,27 +305,23 @@ def render(results, audit):
         blocks.append(table(["类型","实例","A / B / C / A+ 官方状态","A / B 模型调用","B 终止","C 来源 / 字节"],examples))
     else:
         blocks.append("当前没有符合选例条件的双臂记录。")
-    paid, holds = (Decimal(results[k]) for k in ("priced_cny","held_cny"))
-    blocks.extend(["## 资源与可复现范围",
+    paid = Decimal(results["priced_cny"])
+    blocks.extend(["## Resource Use and Reproducibility",
         f"API 已按实际时段核算 ¥{fmt(paid,6)}，费用未知的已归档作业 {results['unpriced']} 个。"
-        f"含未结算预留的累计金额为 ¥{fmt(holds,6)}，¥15 上限内的剩余额度为 ¥{fmt(Decimal(15)-holds,6)}。"
-        f"预检与已归档作业合计 {results['phase_jobs_minutes']} 个标准 Runner 分钟；"
-        f"含在途预留共 {results['held_minutes']} 分钟，相对 800 分钟上限剩余 {800-results['held_minutes']} 分钟。"
-        "按作业取整的分钟数用于控制免费额度。",
+        f"预检与已归档作业合计 {results['phase_jobs_minutes']} 个标准 Runner 分钟，按作业时长向上取整。",
         "终态兜底的完整性校验、主动提交优先和未知动作拒收已有单元、回放与 Docker 夹具证据。"
         "开发实验中 10 份异常终态候选有 4 份通过官方评分，覆盖 2 个实例；这些成绩只解释交付机制的研发动机。"
         "历史上下文遮蔽减少输入但可能降低缓存命中，独立开发样本上的执行恢复也未形成稳定解决率优势。"
         "本次正式推理冻结 Full Context。 [架构与交付规则](benchmark-delivery.md) · [缓存研究](context-results.md) · [开发候选验收](decision-results.md)",
-        "机器可读的逐题汇总可公开复核。持有本地加密研究归档及解密权限时，从仓库根目录依次运行 "
-        "`python -m scripts.benchmark_audit`、`python -m scripts.benchmark_report --publish`、`python -m scripts.benchmark_findings`。"
-        "报告只发布可追溯的汇总数据。原始请求、工具命令和补丁正文存放于受控研究归档中。"])
+        "在仓库根目录运行 `python -m scripts.verify_results` 即可从公开逐题数据复算解决数、空预测和配对差异。"
+        "逐笔核对请求、动作回执和预测摘要还需要相应的研究归档。公开数据与归档的对应关系见[逐题记录](benchmark-cases.md)。"])
     if results.get("rescores"):
         notes = {
             "psf__requests-2317": "Requests 的两份原预测遇到网络基础设施错误。修复提供隔离的真实 HTTP 和 HTTPS 服务、不同主机名的普通 HTTP 服务及 TCP 超时条件。",
             "astropy__astropy-14182": "Astropy 的原评分运行了目标测试，但可编辑安装报告构建依赖缺失。该题在相同 wheelhouse 增补固定版本 setuptools 后做敏感性复验。",
         }
         explanations = "".join(notes.get(i, "") for i in dict.fromkeys(r["instance"] for r in results["rescores"]))
-        blocks.extend(["## 原预测的环境复验", explanations +
+        blocks.extend(["## Rescoring Identical Predictions", explanations +
             "每次复验使用同一原预测，模型调用增量为零。主分析保留已有可判原成绩，原基础设施异常由最新一轮环境合格、"
             "且官方证据完备的复验补齐。各轮均独立列出，作业分钟按批次计一次。",rescore_table(results)])
         for review in results["rescores"]:
@@ -349,7 +345,7 @@ def render(results, audit):
                 fmt(min(x["min_disk_free_bytes"] for x in observed)/2**30),
                 fmt(min(x["min_mem_available_kib"] for x in observed)/2**20)])
     if samples:
-        blocks.extend(["## Runner 实测容量",
+        blocks.extend(["## Runner Resource Measurements",
             table(["阶段","有采样作业","采样点","相对阶段起点最大磁盘增长 GiB","最少剩余磁盘 GiB","最少可用内存 GiB"], samples),
             "容量来自原始作业中的宿主采样。各阶段独立取极值，时长与内存均包含控制进程和容器开销。"])
     return "\n\n".join(blocks) + "\n"

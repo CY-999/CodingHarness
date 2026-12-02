@@ -1,0 +1,82 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="452" viewBox="0 0 1080 452" role="img" aria-labelledby="title description" font-family="Arial, Helvetica, sans-serif">
+  <title id="title">Official repair outcomes</title>
+  <desc id="description">Source: experiments/benchmark-results.json, primary per-case outcomes. Bars partition all registrations. Denominator-specific resolved rates are shown at right.</desc>
+  <rect x="0" y="0" width="1080" height="452" fill="white" stroke="none" rx="0" />
+  <text x="32" y="48" font-size="34" font-weight="700" text-anchor="start" fill="#24363e">Official repair outcomes</text>
+  <text x="33" y="81" font-size="18" font-weight="400" text-anchor="start" fill="#495d65">SWE-bench Lite subset · 60 preregistered cases per method · full-context inference.</text>
+  <defs>
+    <pattern id="restricted" patternUnits="userSpaceOnUse" width="6" height="6">
+      <rect x="0" y="0" width="6" height="6" fill="#eef1f1" stroke="none" rx="0" />
+      <path d="M-1 1 L1 -1 M0 6 L6 0 M5 7 L7 5" stroke="#95a3a6" fill="none" />
+    </pattern>
+  </defs>
+  <rect x="33" y="109" width="15" height="15" fill="#38746c" stroke="none" rx="0" />
+  <text x="56" y="122" font-size="15" font-weight="400" text-anchor="start" fill="#495d65">Resolved</text>
+  <rect x="175" y="109" width="15" height="15" fill="#647e93" stroke="none" rx="0" />
+  <text x="198" y="122" font-size="15" font-weight="400" text-anchor="start" fill="#495d65">Unresolved with patch</text>
+  <rect x="425" y="109" width="15" height="15" fill="#e0cda7" stroke="none" rx="0" />
+  <text x="448" y="122" font-size="15" font-weight="400" text-anchor="start" fill="#495d65">Empty prediction</text>
+  <rect x="621" y="109" width="15" height="15" fill="url(#restricted)" stroke="#d7e0e2" rx="0" />
+  <text x="644" y="122" font-size="15" font-weight="400" text-anchor="start" fill="#495d65">Restricted (unrun)</text>
+  <text x="249" y="166" font-size="17" font-weight="700" text-anchor="start" fill="#24363e">Registered cases (count)</text>
+  <text x="920" y="166" font-size="17" font-weight="700" text-anchor="middle" fill="#24363e">Resolved rate</text>
+  <text x="856" y="193" font-size="15" font-weight="400" text-anchor="middle" fill="#495d65">Registered</text>
+  <text x="998" y="193" font-size="15" font-weight="400" text-anchor="middle" fill="#495d65">Scored</text>
+  <line x1="249.0" y1="202" x2="249.0" y2="385" stroke="#d7e0e2" stroke-width="1" />
+  <text x="249.0" y="193" font-size="15" font-weight="400" text-anchor="middle" fill="#495d65">0</text>
+  <line x1="382.5" y1="202" x2="382.5" y2="385" stroke="#d7e0e2" stroke-width="1" />
+  <text x="382.5" y="193" font-size="15" font-weight="400" text-anchor="middle" fill="#495d65">15</text>
+  <line x1="516.0" y1="202" x2="516.0" y2="385" stroke="#d7e0e2" stroke-width="1" />
+  <text x="516.0" y="193" font-size="15" font-weight="400" text-anchor="middle" fill="#495d65">30</text>
+  <line x1="649.5" y1="202" x2="649.5" y2="385" stroke="#d7e0e2" stroke-width="1" />
+  <text x="649.5" y="193" font-size="15" font-weight="400" text-anchor="middle" fill="#495d65">45</text>
+  <line x1="783.0" y1="202" x2="783.0" y2="385" stroke="#d7e0e2" stroke-width="1" />
+  <text x="783.0" y="193" font-size="15" font-weight="400" text-anchor="middle" fill="#495d65">60</text>
+  <text x="33" y="234" font-size="19" font-weight="700" text-anchor="start" fill="#24363e">A</text>
+  <text x="78" y="234" font-size="18" font-weight="400" text-anchor="start" fill="#24363e">Baseline</text>
+  <rect x="249" y="212" width="267.0" height="28" fill="#38746c" stroke="none" rx="0" />
+  <text x="382.5" y="232" font-size="17" font-weight="700" text-anchor="middle" fill="white">30</text>
+  <rect x="516.0" y="212" width="133.5" height="28" fill="#647e93" stroke="none" rx="0" />
+  <text x="582.75" y="232" font-size="17" font-weight="700" text-anchor="middle" fill="white">15</text>
+  <rect x="649.5" y="212" width="115.7" height="28" fill="#e0cda7" stroke="none" rx="0" />
+  <text x="707.35" y="232" font-size="17" font-weight="700" text-anchor="middle" fill="#24363e">13</text>
+  <rect x="765.2" y="212" width="17.8" height="28" fill="url(#restricted)" stroke="none" rx="0" />
+  <text x="856" y="232" font-size="19" font-weight="400" text-anchor="middle" fill="#24363e">50.0%</text>
+  <text x="998" y="232" font-size="19" font-weight="400" text-anchor="middle" fill="#24363e">51.7%</text>
+  <text x="33" y="280" font-size="19" font-weight="700" text-anchor="start" fill="#24363e">B</text>
+  <text x="78" y="280" font-size="18" font-weight="400" text-anchor="start" fill="#24363e">Reliable Runtime</text>
+  <rect x="249" y="258" width="249.2" height="28" fill="#38746c" stroke="none" rx="0" />
+  <text x="373.6" y="278" font-size="17" font-weight="700" text-anchor="middle" fill="white">28</text>
+  <rect x="498.2" y="258" width="80.1" height="28" fill="#647e93" stroke="none" rx="0" />
+  <text x="538.25" y="278" font-size="17" font-weight="700" text-anchor="middle" fill="white">9</text>
+  <rect x="578.3" y="258" width="186.9" height="28" fill="#e0cda7" stroke="none" rx="0" />
+  <text x="671.75" y="278" font-size="17" font-weight="700" text-anchor="middle" fill="#24363e">21</text>
+  <rect x="765.1999999999999" y="258" width="17.8" height="28" fill="url(#restricted)" stroke="none" rx="0" />
+  <text x="856" y="278" font-size="19" font-weight="400" text-anchor="middle" fill="#24363e">46.7%</text>
+  <text x="998" y="278" font-size="19" font-weight="400" text-anchor="middle" fill="#24363e">48.3%</text>
+  <text x="33" y="326" font-size="19" font-weight="700" text-anchor="start" fill="#24363e">C</text>
+  <text x="78" y="326" font-size="18" font-weight="400" text-anchor="start" fill="#24363e">Runtime + fallback</text>
+  <rect x="249" y="304" width="267.0" height="28" fill="#38746c" stroke="none" rx="0" />
+  <text x="382.5" y="324" font-size="17" font-weight="700" text-anchor="middle" fill="white">30</text>
+  <rect x="516.0" y="304" width="151.3" height="28" fill="#647e93" stroke="none" rx="0" />
+  <text x="591.65" y="324" font-size="17" font-weight="700" text-anchor="middle" fill="white">17</text>
+  <rect x="667.3" y="304" width="97.9" height="28" fill="#e0cda7" stroke="none" rx="0" />
+  <text x="716.25" y="324" font-size="17" font-weight="700" text-anchor="middle" fill="#24363e">11</text>
+  <rect x="765.1999999999999" y="304" width="17.8" height="28" fill="url(#restricted)" stroke="none" rx="0" />
+  <text x="856" y="324" font-size="19" font-weight="400" text-anchor="middle" fill="#24363e">50.0%</text>
+  <text x="998" y="324" font-size="19" font-weight="400" text-anchor="middle" fill="#24363e">51.7%</text>
+  <text x="33" y="372" font-size="19" font-weight="700" text-anchor="start" fill="#24363e">A+</text>
+  <text x="78" y="372" font-size="18" font-weight="400" text-anchor="start" fill="#24363e">Baseline + fallback</text>
+  <rect x="249" y="350" width="284.8" height="28" fill="#38746c" stroke="none" rx="0" />
+  <text x="391.4" y="370" font-size="17" font-weight="700" text-anchor="middle" fill="white">32</text>
+  <rect x="533.8" y="350" width="178.0" height="28" fill="#647e93" stroke="none" rx="0" />
+  <text x="622.8" y="370" font-size="17" font-weight="700" text-anchor="middle" fill="white">20</text>
+  <rect x="711.8" y="350" width="53.4" height="28" fill="#e0cda7" stroke="none" rx="0" />
+  <text x="738.5" y="370" font-size="17" font-weight="700" text-anchor="middle" fill="#24363e">6</text>
+  <rect x="765.1999999999999" y="350" width="17.8" height="28" fill="url(#restricted)" stroke="none" rx="0" />
+  <text x="856" y="370" font-size="19" font-weight="400" text-anchor="middle" fill="#24363e">53.3%</text>
+  <text x="998" y="370" font-size="19" font-weight="400" text-anchor="middle" fill="#24363e">55.2%</text>
+  <line x1="32" y1="400" x2="1048" y2="400" stroke="#d7e0e2" stroke-width="1" />
+  <text x="33" y="431" font-size="16" font-weight="400" text-anchor="start" fill="#495d65">Registered denominator = 60.  Scored denominator = 58, including empty predictions.  The same 2 cases were restricted in every arm.</text>
+</svg>

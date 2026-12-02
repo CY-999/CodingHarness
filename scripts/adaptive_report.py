@@ -407,11 +407,17 @@ def analyze_study():
 
 def render(data):
     rows=data["rows"]
-    blocks=["# 自适应上下文逐题计量",
-            "train 中的 Full 和 Mask 来自冻结历史。validation 三臂均独立运行。ablation、iteration 和 confirm 分列。"
-            "费用按分项用量与服务端时段估算，时间单位为秒。低收益代理计命令与渲染反馈都相同、期间未识别到可能写入的重复。"
-            "改写命令、换行范围、变动时间戳及以不同命令执行同一测试会漏计。写入识别也可能漏判，完全相同的重测仍可能承担确认作用。"]
-    for wave in ("train","ablation","iteration","confirm","validation"):
+    blocks=["# Adaptive Context Policies by Instance",
+            "开发集的 Full 与 Mask 对照来自已冻结的轨迹，独立验证集的三种策略分别推理。下表另列消融、就绪提示及复验结果。"
+            "费用按缓存命中输入、未命中输入和输出的实际用量及请求时段核算。时间单位为秒。"
+            "低收益操作的代理指标统计命令和可见反馈均相同、期间未识别出写入的重复动作。"
+            "改变命令、读取范围或输出时间戳都会影响计数，原样重测也可能提供有效的验证证据。"]
+    cohort_titles = {
+        "train": "Development Cohort", "ablation": "Mechanism Ablation",
+        "iteration": "Readiness Signals", "confirm": "Replication",
+        "validation": "Independent Validation",
+    }
+    for wave in cohort_titles:
         group=[r for r in rows if r["wave"]==wave]
         if not group: continue
         lines=[]
@@ -420,7 +426,7 @@ def render(data):
             lines.append([r["instance"],r["policy"],f"[{r['status']}]({url})",r["termination"],r["model_calls"],r["tool_calls"],
                           r.get("low_yield"),f'{fmt(r["input"])} / {fmt(r["output"])}',r["miss"],r["peak_prompt"],fmt(r["cny"]),fmt(r["fixed_offpeak_cny"]),
                           r["workflow_seconds"],r.get("first_changed"),r.get("candidate_bytes") if r["empty_patch"] else "—"])
-        blocks+=[f"## {wave}",table(["实例","策略","官方结果","终止","请求","工具","低收益代理","输入 / 输出","未命中输入",
+        blocks+=[f"## {cohort_titles[wave]}",table(["实例","策略","官方结果","终止","请求","工具","低收益代理","输入 / 输出","未命中输入",
             "峰值输入","时段费用 ¥","统一低峰 ¥","端到端秒","相对规范视图首次改变工具观测的请求","空提交保全字节"],lines)]
     lines=[]
     for (wave,policy) in sorted({(r["wave"],r["policy"]) for r in rows}):
@@ -431,7 +437,7 @@ def render(data):
                       total("input"),total("output"),total("miss"),f'{total("hit")/total("input"):.1%}'
                       if total("input") and total("hit") is not None else "—",
                       fmt(total("cny")),fmt(total("fixed_offpeak_cny")),total("rounded_job_minutes")])
-    blocks+=["## 分组总量",table(["批次","策略","完成","解决","可判","空提交","请求","工具","低收益代理","输入","输出",
+    blocks+=["## Usage and Outcomes by Cohort",table(["批次","策略","完成","解决","可判","空提交","请求","工具","低收益代理","输入","输出",
                                  "未命中","命中率","时段费用 ¥","统一低峰 ¥","Runner 进位分"],lines)]
     known=[r for r in rows if r.get("cny") is not None and r.get("fixed_offpeak_cny") is not None]
     different=sum(r["cny"]!=r["fixed_offpeak_cny"] for r in known)
@@ -456,12 +462,12 @@ def render(data):
                           fractions(sum(s["next_same_scope_call"] is not None for s in scoped),len(scoped)),
                           fractions(audit["failed_body_ever_changed"],audit["failed_tools_visible"])])
     if inspected:
-        blocks+=["## 已发送上下文与后续本地验证",
+        blocks+=["## Request Prefixes and Subsequent Test Evidence",
                  table(["批次","实例","策略","改写请求/全部","规范前缀保持/相邻","选后前缀保持/相邻","受影响前缀保持/受影响相邻",
                         "校验提示/可见工具反馈","后续有测试/提示","同范围后续测试/范围已知提示","正文曾变/可见失败反馈"],inspected),
                  "前缀逐消息按实际请求序列化字节核验；受影响相邻指前后至少一个请求改写过工具反馈。"
                  "每条工具反馈首次进入请求时计一次提示。后续测试须有本地 pytest 结果回执，包含模型看到提示后当轮发出的命令；"
-                 "多条提示可能共享一次后续测试。该时间关系不能证明提示促使重测。失败反馈含非零退出、失败测试或管道内失败，"
+                 "多条提示可能对应同一次后续测试。该指标衡量提示与测试的时间顺序。失败反馈含非零退出、失败测试或管道内失败，"
                  "单纯追加校验提示仍计原反馈正文完整保留。原始工具流及模型可见正文分别保留于私有运行的 tools.jsonl 和 trajectory.json 中。"]
     readiness=[]
     for r in rows:
@@ -474,22 +480,22 @@ def render(data):
                           item.get("next_runtime_receipt_call"),item.get("next_launcher_unavailable_call"),
                           item.get("next_test_call"),item.get("next_repo_test_with_same_sealed_patch"),r["status"]])
     if readiness:
-        blocks+=["## 非空补丁就绪提示",table(["批次","实例","已发送提示数","首见请求","后续 Runtime 回执",
+        blocks+=["## Patch Readiness Signals",table(["批次","实例","已发送提示数","首见请求","后续 Runtime 回执",
                                            "pytest 启动失败轮次","有 pytest 用例结果轮次",
                                            "同一补丁的仓库范围测试轮次","官方结果"],readiness),
                  "以首次含提示的实际请求为起点。严格计数要求明确仓库相对目标或 /testbed 内的目标、单动作及相邻批末相同的补丁 SHA。"
                  "用例执行须在工具原始输出中有具体 pytest 节点结果或至少一次执行的会话统计。"
                  "pytest 首阶段非零且输出仅为模块或命令不存在时单列启动失败。只有退出码或收集信息时执行状态未确认。"
-                 "原 Runtime 回执及其判定状态保留于 results.json。后续有测试能说明时序，不能单独说明提示改变了决策。"]
+                 "原 Runtime 回执及其判定状态保留于 results.json。提示后的测试记录用于核对动作时序。"]
     failed=[r for r in rows if r.get("failure_archives") is not None]
     if failed:
-        blocks+=["## 未解决及异常运行证据",table(["批次","实例","运行","官方结果","轨迹核验","私有归档"],[
+        blocks+=["## Unresolved Instances and Abnormal Terminations",table(["批次","实例","运行","官方结果","轨迹核验","私有归档"],[
             [r["wave"],r["instance"],r["run"],r["status"],r["integrity"],", ".join(r["failure_archives"]) or "无归档"] for r in failed]),
             "逐步失败输出保留在对应运行的原始归档中。用量证据不足显示为 —，已知部分结算量保存在 results.json 的 settled_usage。"]
     for c in data["contrasts"]:
         values=[[k,v["n"],fmt(v["total"]),fmt(v["median"])," 至 ".join(map(fmt,v["leave_one_range"])) if v["leave_one_range"] else "—"]
                 for k,v in c["summary"].items()]
-        blocks += [f"## {c['group']} 的 {c['candidate']} 减 {c['control']}",table(
+        blocks += [f"## {cohort_titles[c['group']]} ({c['candidate']} vs. {c['control']})",table(
             ["指标","完整配对数","配对差总和","逐题差中位数","任意剔除一题后的总差范围"],values)]
     blocks.append("每个配对在 results.json 中保存基线提交、镜像、Runtime 选项、模型及任务限制的差异，首请求一致性、模型版本与服务端指纹一致性，"
                   "以及首次不同的命令批和首次改变规范工具观测的请求。前缀保持另按相邻请求核对。"
