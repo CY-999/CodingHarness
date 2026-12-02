@@ -1,4 +1,15 @@
-# mini-SWE-agent 基线与独立验收
+# CodingHarness 架构与上游基线
+
+正式系统以 mini-SWE-agent 2.4.6 执行循环为基础。Windows 控制器登记任务、预留总预算、调度 GitHub Actions 并回收加密证据。Ubuntu Runner 上的推理控制进程持有模型密钥；模型请求的命令在只包含公开基线提交的独立 Docker 容器内执行。Agent 退出后，交付器优先使用主动提交，也可以从可信终态选出补丁。随后关闭推理容器，在同一 Runner 的独立检出目录、进程环境和新容器中进行官方评分。[正式协议](../experiments/benchmark-protocol.md) · [预算与兜底交付](benchmark-delivery.md)
+
+| 控制环节 | 实现与数据边界 |
+| --- | --- |
+| 任务与预算 | `study_tasks.lookup` 限定快照与镜像摘要。DeepSeek 适配器在每个 POST 前预留费用，按服务端 usage 结算。Reliable Runtime 仅在历史输入前缀一致时用最近一次实测 Token 数校准上下文估算。[模型适配器](../scripts/deepseek_model.py) · [预算管理器](../harness/budget.py) |
+| 循环与工具 | 原始臂沿用 `DefaultAgent` 和上游 Docker 执行，Reliable 臂通过 `RuntimeAgent` 记录动作边界与终止状态，`StructuredDockerEnvironment` 记录退出码、管道阶段和超时。正式两臂均使用完整历史。[推理入口](../scripts/infer.py) · [Runtime](../harness/runtime.py) · [工具实现](../harness/execution.py) |
+| 工作树与交付 | 控制器在容器内通过独立临时 Git 索引捕获改动，检查点记录工作树摘要和未完成动作。终态交付器读取推理证据并校验活工作树，将新增预测单独交接。[工作树采集](../harness/git_capture.py) · [检查点](../harness/checkpoint.py) · [交付器](../harness/delivery.py) |
+| 验收与研究资产 | 评分端独立读取评测数据并运行 SWE-bench 5.0.2。Full Context 是正式配置，观测屏蔽、证据选择、选择性干预与容器恢复保留为单独的可复现对照。[评分入口](../scripts/benchmark_score.sh) · [上下文结果](adaptive-results.md) · [执行恢复结果](decision-results.md) |
+
+## 原始基线实验
 
 基线采用 mini-SWE-agent 2.4.6 的 `DefaultAgent`、Bash 工具协议和 SWE-bench 提示模板。Windows 保存源码和实验记录，两个独立的 Ubuntu 作业分别负责推理和验收。任务选择在查看任何预测前固定。[上游源码](../upstream/mini-swe-agent/) · [任务清单](../experiments/tasks.json)
 

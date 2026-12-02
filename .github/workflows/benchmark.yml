@@ -1,0 +1,166 @@
+name: Frozen SWE-bench Lite comparison
+run-name: benchmark/${{ inputs.ticket }}/${{ inputs.arm }}/${{ inputs.instance }}
+on:
+  workflow_dispatch:
+    inputs:
+      instance: {required: true, type: string}
+      arm: {required: true, type: choice, options: [A, B]}
+      ticket: {required: true, type: string}
+      expected_sha: {required: true, type: string}
+permissions:
+  contents: read
+concurrency:
+  group: benchmark-${{ inputs.ticket }}
+  cancel-in-progress: false
+env:
+  INSTANCE: ${{ inputs.instance }}
+  ARM: ${{ inputs.arm }}
+  TICKET: ${{ inputs.ticket }}
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+  MSWEA_SILENT_STARTUP: '1'
+  PYTHONUTF8: '1'
+  LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+jobs:
+  study:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'CY-999/CodingHarness' &&
+      github.repository_id == '1478942632' && github.actor == 'CY-999' && github.triggering_actor == 'CY-999' &&
+      !github.event.repository.private && !github.event.repository.fork && github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1 && github.sha == inputs.expected_sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    steps:
+      - name: Start inference deadline
+        run: |
+          umask 077
+          mkdir -m 700 "$RUNNER_TEMP/infer-private"
+          echo "INFER_END=$(($(date +%s)+660))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false, path: inference}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: '3.11.9'}
+      - name: Prepare registered instance
+        working-directory: inference
+        run: |
+          umask 077
+          dir="$RUNNER_TEMP/infer-private"
+          mkdir -p inference-evidence "$dir/tmp"
+          exec >"$dir/setup.log" 2>&1
+          test -z "$(docker ps -aq)"
+          python -m scripts.benchmark_study check-input "$INSTANCE" "$ARM" "$TICKET"
+          image=$(python scripts/study_tasks.py "$INSTANCE" --formal --image)
+          echo "TASK_IMAGE=$image" >> "$GITHUB_ENV"
+          python scripts/sample_runner.py inference-evidence/resources.csv >"$dir/sample.log" 2>&1 &
+          echo $! > "$dir/sample.pid"
+          left=$((INFER_END-$(date +%s)))
+          ((left>0))
+          timeout -k 2 "$left" bash -eu -o pipefail -c '
+            python -m venv "$1/venv"
+            "$1/venv/bin/python" -m pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements/inference.txt
+            docker pull --platform linux/amd64 "$2"
+          ' bash "$dir" "$image"
+      - name: Validate both delivery paths in Docker before the first pair
+        if: inputs.instance == 'matplotlib__matplotlib-23299'
+        working-directory: inference
+        run: |
+          dir="$RUNNER_TEMP/infer-private"
+          exec >"$dir/delivery-fixture.log" 2>&1
+          test -n "$TASK_IMAGE"
+          FORMAL_FIXTURE_IMAGE="$TASK_IMAGE" PYTHONPATH=tests TMPDIR="$dir/tmp" timeout -k 3 75 "$dir/venv/bin/python" \
+            -m unittest -v test_delivery.TerminalDelivery.test_offline_docker_terminal_capture
+          grep -Fxq OK "$dir/delivery-fixture.log"
+          test -z "$(docker ps -aq)"
+      - name: Verify inference tariff window
+        working-directory: inference
+        run: python -m scripts.benchmark_study check-time "$INFER_END"
+      - name: Run context agent
+        working-directory: inference
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          dir="$RUNNER_TEMP/infer-private"
+          left=$((INFER_END-$(date +%s)))
+          ((left>0))
+          TMPDIR="$dir/tmp" timeout -k 3 "$left" "$dir/venv/bin/python" scripts/infer.py "$INSTANCE" --formal-arm "$ARM" --budget 0.99 >"$dir/infer.log" 2>&1
+      - name: Close inference environment
+        if: always()
+        id: closed
+        working-directory: inference
+        run: |
+          dir="$RUNNER_TEMP/infer-private"
+          exec >"$dir/cleanup.log" 2>&1
+          if [[ -f "$dir/sample.pid" ]]; then kill "$(cat "$dir/sample.pid")" || true; fi
+          if [[ -n "${TASK_IMAGE:-}" ]] && docker image inspect "$TASK_IMAGE" >/dev/null 2>&1; then
+            ids=$(docker ps -aq --filter "ancestor=$TASK_IMAGE")
+            if [[ -n "$ids" ]]; then docker rm -f $ids; fi
+            docker image rm "$TASK_IMAGE"
+          fi
+          test -z "$(docker ps -aq)"
+      - name: Seal inference evidence
+        id: inf
+        if: always()
+        working-directory: inference
+        run: |
+          dir="$RUNNER_TEMP/infer-private"
+          mkdir -p inference-evidence/runner
+          for f in "$dir"/*.log; do [[ ! -f "$f" ]] || cp "$f" inference-evidence/runner/; done
+          python -m scripts.study_archive seal inference-evidence inference-evidence "$RUNNER_TEMP/sealed-inference"
+      - name: Verify and seal predictions
+        id: pred
+        if: always() && steps.closed.outcome == 'success' && hashFiles('inference/prediction/prediction.jsonl') != ''
+        working-directory: inference
+        run: |
+          umask 077
+          python -m scripts.benchmark_study handoff "$INSTANCE" "$ARM" "$RUNNER_TEMP/handoff"
+          python -m scripts.study_archive seal prediction prediction "$RUNNER_TEMP/sealed-prediction" --formal
+      - name: Clear inference before scoring
+        id: clear
+        if: always() && steps.inf.outcome == 'success'
+        working-directory: inference
+        run: |
+          rm -rf -- inference-evidence prediction fallback-prediction "$RUNNER_TEMP/infer-private"
+          test -z "$(docker ps -aq)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.inf.outcome == 'success'
+        with:
+          name: inference-evidence
+          path: ${{ runner.temp }}/sealed-inference/
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.pred.outcome == 'success'
+        with:
+          name: prediction
+          path: ${{ runner.temp }}/sealed-prediction/
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        id: eval_checkout
+        if: always() && !cancelled() && steps.clear.outcome == 'success' && steps.pred.outcome == 'success'
+        with: {persist-credentials: false, path: evaluation, ref: '${{ github.sha }}'}
+      - name: Official grading in clean environment
+        id: grade
+        if: always() && steps.eval_checkout.outcome == 'success'
+        working-directory: evaluation
+        run: |
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(docker ps -aq)"
+          mkdir -m 700 "$RUNNER_TEMP/grade-home" "$RUNNER_TEMP/grade-temp"
+          env -i HOME="$RUNNER_TEMP/grade-home" RUNNER_TEMP="$RUNNER_TEMP/grade-temp" \
+            PATH="$pythonLocation/bin:/usr/local/bin:/usr/bin:/bin" LD_LIBRARY_PATH="$pythonLocation/lib" \
+            LANG=C.UTF-8 GITHUB_ACTIONS=true RUNNER_OS=Linux GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" FORMAL_EVALUATION=true INSTANCE="$INSTANCE" \
+            bash scripts/benchmark_score.sh "$RUNNER_TEMP/handoff" "$RUNNER_TEMP/grade-stage" >"$RUNNER_TEMP/grade-shell.log" 2>&1
+      - name: Seal grading evidence
+        id: archive
+        if: always() && steps.grade.outcome != 'skipped'
+        working-directory: evaluation
+        run: |
+          stage="$RUNNER_TEMP/grade-stage"
+          mkdir -p "$stage/evidence"
+          cp "$RUNNER_TEMP/grade-shell.log" "$stage/evidence/wrapper.log"
+          python -m scripts.study_archive seal evaluation "$stage" "$RUNNER_TEMP/sealed-grade"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.archive.outcome == 'success'
+        with: {name: evaluation, path: '${{ runner.temp }}/sealed-grade/', if-no-files-found: error, retention-days: 3}

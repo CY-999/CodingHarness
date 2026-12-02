@@ -45,14 +45,18 @@ def generate_keys():
         raise ValueError("Certificate and private key differ")
 
 
-def seal(name, source, target):
+def seal(name, source, target, *, formal=False):
     if name not in NAMES or not source.is_dir():
         raise ValueError("Unexpected artifact")
     files = sorted(source.rglob("*"))
     if any(f.is_symlink() for f in files):
         raise ValueError("Refusing symlinks in evidence")
     files = [f for f in files if f.is_file()]
-    if not files or (name=="prediction" and [f.relative_to(source).as_posix() for f in files]!=["prediction.jsonl"]):
+    prediction_names = {f.relative_to(source).as_posix() for f in files}
+    allowed = [{"prediction.jsonl"}]
+    if formal:
+        allowed.append({"prediction.jsonl","fallback/prediction.jsonl"})
+    if not files or (name=="prediction" and prediction_names not in allowed):
         raise ValueError("Incomplete artifact")
     role = "archive"
     target.mkdir(exist_ok=False,parents=True)
@@ -90,11 +94,12 @@ def main():
     command.add_argument("name",choices=sorted(NAMES))
     command.add_argument("source",type=Path)
     command.add_argument("target",type=Path)
+    command.add_argument("--formal",action="store_true")
     args = cli.parse_args()
     if args.operation=="init":
         generate_keys()
     else:
-        seal(args.name,args.source,args.target)
+        seal(args.name,args.source,args.target,formal=args.formal)
 
 
 

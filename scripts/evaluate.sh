@@ -17,7 +17,11 @@ else
   prediction="$2"
   [[ "$INSTANCE" != sympy__sympy-20590 ]]
   flags=()
-  if [[ "${CONTEXT_STUDY:-}" == true ]]; then flags+=(--study); fi
+  if [[ "${FORMAL_EVALUATION:-}" == true ]]; then
+    flags+=(--formal)
+  elif [[ "${CONTEXT_STUDY:-}" == true ]]; then
+    flags+=(--study)
+  fi
   task=$(python scripts/study_tasks.py "$INSTANCE" "${flags[@]}" --evaluation-metadata)
   DATA_REV=$(jq -er '.revision' experiments/tasks.json)
   IMAGE=$(jq -er '.image' <<< "$task")
@@ -55,7 +59,7 @@ cleanup() {
   phase cleanup
   docker rm -f "sweb.eval.$INSTANCE.$run_id" 2>/dev/null
   if [[ -n "$EVAL_HTTP_NETWORK" ]]; then
-    if [[ "$INSTANCE" == psf__requests-863 ]]; then
+    if [[ "$EVAL_HTTP_NETWORK" == http-test-* ]]; then
       docker rm -f "$httpbin_container" 2>/dev/null
       docker image rm "$httpbin_image" 2>/dev/null
     fi
@@ -136,8 +140,23 @@ if [[ -n "$build_lock" ]]; then
   phase offline_build_dependencies
   EVAL_WHEELHOUSE=$(mktemp -d "$RUNNER_TEMP/sweb-build-wheels-XXXXXXXX")
   export EVAL_WHEELHOUSE
+  wheel_target=()
+  if [[ "$build_lock" == requirements/scientific-build.txt ]]; then
+    # The build-isolated interpreter can differ from the Ubuntu control Python.
+    abi=$(docker run --rm --pull=never --network none --read-only --cap-drop ALL \
+      --security-opt no-new-privileges --entrypoint /opt/miniconda3/envs/testbed/bin/python \
+      "$IMAGE:latest" -I -c 'import sys; print("%d%d" % sys.version_info[:2])')
+    numpy_req="$RUNNER_TEMP/sweb-numpy.txt"
+    awk -v abi="$abi" '$1==abi {$1=""; print}' requirements/scientific-numpy.lock > "$numpy_req"
+    [[ $(wc -l < "$numpy_req") -eq 1 ]]
+    python -m pip download --disable-pip-version-check --only-binary=:all: --no-deps --require-hashes \
+      --implementation cp --abi "cp$abi" --python-version "$abi" \
+      --platform manylinux2014_x86_64 --platform manylinux2010_x86_64 --platform manylinux1_x86_64 \
+      --dest "$EVAL_WHEELHOUSE" -r "$numpy_req"
+    wheel_target=(--implementation py --abi none --python-version "$abi" --platform any)
+  fi
   python -m pip download --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes \
-    --dest "$EVAL_WHEELHOUSE" -r "$build_lock"
+    "${wheel_target[@]}" --dest "$EVAL_WHEELHOUSE" -r "$build_lock"
   (cd "$EVAL_WHEELHOUSE" && sha256sum -- *.whl) > evidence/build-wheel-sha256.txt
 fi
 if [[ "${EVAL_REQUESTS_SENSITIVITY:-}" == true ]]; then
@@ -147,7 +166,7 @@ if [[ "${EVAL_REQUESTS_SENSITIVITY:-}" == true ]]; then
   docker network create --internal --driver bridge --subnet=10.255.254.0/23 \
     --ip-range=10.255.254.128/28 --aux-address=deadline-target=10.255.255.1 \
     --opt com.docker.network.bridge.gateway_mode_ipv4=isolated "$EVAL_HTTP_NETWORK"
-elif [[ "$INSTANCE" == psf__requests-863 ]]; then
+elif [[ "$INSTANCE" == psf__requests-863 || ( "${FORMAL_EVALUATION:-}" == true && "$INSTANCE" == psf__requests-2317 ) ]]; then
   phase http_test_service
   EVAL_HTTP_NETWORK="http-test-$run_id"
   echo "httpbin service: $httpbin_image (port 80, internal bridge, no host port)"

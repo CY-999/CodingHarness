@@ -18,6 +18,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = ROOT / "inference-evidence"
 PREDICTION = ROOT / "prediction" / "prediction.jsonl"
+FALLBACK = ROOT / "fallback-prediction" / "prediction.jsonl"
 
 
 def write_json(path, record, *, secret):
@@ -95,7 +96,8 @@ def restore_source(env, archive, base, candidate, seconds):
     return stamp
 
 
-def run_task(task, key, directory, *, options=None, run_id=None, fixture=False, study_policy=None, budget="0.99"):
+def run_task(task, key, directory, *, options=None, run_id=None, fixture=False, study_policy=None, budget="0.99",
+             formal_arm=None):
     import yaml
     from minisweagent import __version__, package_dir
     from minisweagent.agents.default import DefaultAgent
@@ -154,6 +156,11 @@ def run_task(task, key, directory, *, options=None, run_id=None, fixture=False, 
 
     manager, environment, extra_env = None, RecordedDocker, {}
     transport = DeepSeekModel
+    if formal_arm == "A":
+        # Its original full-wire byte estimator is retained. Both arms have the
+        # same cumulative service-token ceiling, including the next reservation.
+        from harness.budget import BudgetManager
+        manager = BudgetManager(calibrated=False)
     if options:
         from harness.budget import BudgetManager
         manager = BudgetManager(calibrated=options.calibrated_budget)
@@ -198,6 +205,8 @@ def run_task(task, key, directory, *, options=None, run_id=None, fixture=False, 
     container = env.container_id
     start = time.monotonic()
     status = {"instance_id": task["instance_id"], "base_commit": task["base_commit"], "image": image}
+    if formal_arm:
+        status.update(formal_arm=formal_arm, study_policy="full")
     result = ""
     try:
         inspect = json.loads(subprocess.check_output(["docker", "inspect", container]))[0]
@@ -261,6 +270,18 @@ def run_task(task, key, directory, *, options=None, run_id=None, fixture=False, 
             write_json(EVIDENCE / "status.json", status, secret=key)
             write_json(PREDICTION, {"instance_id": task["instance_id"], "model_name_or_path": MODEL,
                                     "model_patch": result}, secret=key)
+            if formal_arm:
+                from harness.checkpoint import DockerWorkspace
+                from harness.delivery import deliver, idle_container
+                delivery_started = time.monotonic()
+                identity = dict(run_id=run_id, instance_id=task["instance_id"], base_commit=task["base_commit"],
+                                workspace_id=container)
+                delivery = deliver(arm=formal_arm, identity=identity, status=status, budget=model.budget_snapshot,
+                                   prediction=json.loads(PREDICTION.read_bytes()), evidence=EVIDENCE, fallback=FALLBACK,
+                                   capture=DockerWorkspace(container, task["base_commit"]).capture,
+                                   idle=lambda: idle_container(container), secret=key)
+                delivery["elapsed_seconds"] = round(time.monotonic() - delivery_started, 3)
+                write_json(EVIDENCE / "delivery.json", delivery, secret=key)
         finally:
             if env.container_id:
                 subprocess.run(["docker", "rm", "-f", env.container_id], check=True, stdout=subprocess.DEVNULL, timeout=30)
@@ -282,9 +303,17 @@ def main():
     parser.add_argument("--study-policy", choices=["full", "mask", "summary", "summary-2048", *EVIDENCE_POLICIES,
                                                   *RECOVERY_POLICIES])
     parser.add_argument("--budget", default="0.99")
+    parser.add_argument("--formal-arm", choices=["A", "B"], help="Frozen baseline or Reliable Runtime with Full Context")
     args = parser.parse_args()
     task_id = args.instance_id
-    if args.study_policy:
+    if args.formal_arm:
+        if (any((args.runtime,args.fixture,args.study_policy,args.uncalibrated,args.no_checkpoints,args.plain_tools,
+                 args.visible_feedback)) or not Decimal("0.05") <= Decimal(args.budget) <= Decimal("0.99")):
+            parser.error("Formal arms use frozen settings and a registered budget")
+        args.runtime = args.formal_arm == "B"
+        args.visible_feedback = args.runtime
+        args.study_policy = "full"
+    elif args.study_policy:
         if args.study_policy in RECOVERY_POLICIES and (args.plain_tools or args.no_checkpoints):
             parser.error("Recovery requires structured Docker and checkpoints")
         if not args.runtime or args.fixture or not Decimal("0.05") <= Decimal(args.budget) <= Decimal("0.99"):
@@ -305,9 +334,10 @@ def main():
     options = None
     start = time.monotonic()
     from scripts.study_tasks import lookup
-    task = lookup(task_id, study=bool(args.study_policy))
+    task = lookup(task_id, formal=True) if args.formal_arm else lookup(task_id, study=bool(args.study_policy))
     EVIDENCE.mkdir(exist_ok=True)
-    if PREDICTION.exists() or any(p.name != "resources.csv" and p.name != "probe.jsonl" for p in EVIDENCE.iterdir()):
+    if PREDICTION.exists() or (args.formal_arm and FALLBACK.exists()) or any(
+            p.name not in {"resources.csv","probe.jsonl"} for p in EVIDENCE.iterdir()):
         raise SystemExit("Refusing to replace a previous task run")
     with tempfile.TemporaryDirectory(prefix="mini-control-") as temporary:
         # Remove CI credentials before any imports or subprocess. Docker and
@@ -326,7 +356,7 @@ def main():
                 options = RuntimeOptions(not args.uncalibrated, not args.no_checkpoints,
                                          not args.plain_tools, args.visible_feedback)
             run_task(task, key, Path(temporary), options=options, run_id=run_id, fixture=args.fixture,
-                     study_policy=args.study_policy, budget=args.budget)
+                     study_policy=args.study_policy, budget=args.budget, formal_arm=args.formal_arm)
         except Exception as exc:
             if not (EVIDENCE / "status.json").exists():
                 write_json(EVIDENCE / "status.json", {"instance_id": task_id, "exit_status": type(exc).__name__,

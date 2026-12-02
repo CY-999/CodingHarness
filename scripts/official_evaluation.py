@@ -20,6 +20,7 @@ def main():
     create_container = ContainerCollection.create
     start_container = Container.start
     diagnostic = os.environ.get("EVAL_REQUESTS_SENSITIVITY") == "true"
+    formal = os.environ.get("FORMAL_EVALUATION") == "true"
     waiting = set()
 
     def start_with_fixture(container, *args, **kwargs):
@@ -51,7 +52,8 @@ def main():
         if network != "none":
             prefix = "requests-fixture" if diagnostic else "http-test"
             expected = "{}-prediction-{}-{}".format(prefix,os.environ["GITHUB_RUN_ID"],os.environ["GITHUB_RUN_ATTEMPT"])
-            if network != expected or (not diagnostic and os.environ["INSTANCE"] != "psf__requests-863"):
+            httpbin_cases = {"psf__requests-2317"} if formal else {"psf__requests-863"}
+            if network != expected or (not diagnostic and os.environ["INSTANCE"] not in httpbin_cases):
                 raise ValueError("Unexpected evaluation service network")
             config = collection.client.networks.get(network).attrs
             if not config["Internal"] or config["Options"].get("com.docker.network.bridge.gateway_mode_ipv4") != "isolated":
@@ -69,7 +71,8 @@ def main():
                 options["dns_opt"] = ["timeout:1", "attempts:1"]
         wheelhouse = os.environ.get("EVAL_WHEELHOUSE")
         if wheelhouse:
-            task = lookup(os.environ["INSTANCE"],study=os.environ.get("CONTEXT_STUDY")=="true",evaluation_metadata=True)
+            registration = {"formal": True} if formal else {"study": os.environ.get("CONTEXT_STUDY") == "true"}
+            task = lookup(os.environ["INSTANCE"], evaluation_metadata=True, **registration)
             if not task["wheel_lock"] or network != "none":
                 raise ValueError("Unexpected offline wheelhouse configuration")
             options["environment"] = {"PIP_NO_INDEX": "1", "PIP_FIND_LINKS": "/tmp/codingharness-wheels"}
