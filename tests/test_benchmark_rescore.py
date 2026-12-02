@@ -41,6 +41,74 @@ class RescoreTests(unittest.TestCase):
                    "-subj", "/CN=synthetic-score", "-keyout", folder/"key", "-out", folder/"recipient.pem")
         return (folder/"recipient.pem").read_bytes()
 
+    def session_registration(self):
+        self.case=rs.REQUESTS_REVIEW
+        self.records[1]["role"]="active"
+        old=rs.batch_ticket(self.case,self.records)
+        correction=dict(environment=rs.SESSION_CA,instance=self.case,parent_ticket=old,parent_score_run=123,
+                        parent_evidence_sha256="f"*64,fixture_sha256=rs.fixture_revision())
+        plan=self.root/"manifest.json"
+        rs.base.save(plan,dict(scoring_correction=correction,cases={self.case:self.records}))
+        self.enterContext(patch.object(rs,"PLAN",plan))
+        return old
+
+    def test_additional_ticket_binds_both_originals_and_environment(self):
+        old=self.session_registration()
+        corrected=rs.batch_ticket(self.case,self.records,rs.SESSION_CA)
+        self.assertNotEqual(old,corrected)
+        for case,records in [(rs.ASTROPY_REVIEW,self.records),(self.case,self.records[:1]),
+                             (self.case,[dict(r,source_run=333) for r in self.records])]:
+            with self.assertRaises(ValueError):
+                rs.batch_ticket(case,records,rs.SESSION_CA)
+        with self.assertRaises(ValueError):
+            rs.batch_ticket(self.case,self.records,"arbitrary")
+        with patch.object(rs,"fixture_revision",return_value={}), self.assertRaises(ValueError):
+            rs.batch_ticket(self.case,self.records,rs.SESSION_CA)
+        with self.assertRaises(ValueError):
+            rs.verify_session_parent(self.case,self.records,[])
+        with self.assertRaises(ValueError):
+            rs.verify_session_parent(self.case,self.records,[{"ticket":old,"state":"score_intent"}])
+        for i,raw in enumerate(self.raws):
+            self.raws[i]=json.dumps(dict(json.loads(raw),instance_id=self.case)).encode()+b"\n"
+            self.records[i]["jsonl_sha256"]=rs.digest(self.raws[i])
+        self.session_registration()
+        pem=self.cert(self.root)
+        wire=base64.b64decode(rs.pack(self.case,self.records,self.score,pem,self.raws,rs.SESSION_CA))
+        with self.assertRaises(ValueError):
+            rs.unpack(self.case,self.records,self.score,self.root,wire)
+        rs.unpack(self.case,self.records,self.score,self.root,wire,rs.SESSION_CA)
+
+    def test_second_attempt_reserves_once_and_never_overwrites_first(self):
+        old=self.session_registration()
+        parent={"ticket":old,"score_run":123,"state":"finished","held_minutes":4}
+        main_path=self.root/"original-ledger.json"
+        review_path=self.root/"review-ledger.json"
+        credit_path=self.root/"preflight.json"
+        rs.base.save(main_path,[dict(state="finished")])
+        rs.base.save(review_path,[parent])
+        rs.base.save(credit_path,{})
+        for obj,attr,value in [(rs,"LEDGER",review_path),(rs,"STORE",self.root),(rs.study,"LEDGER",main_path),
+                               (rs.study,"PREFLIGHT",credit_path)]:
+            self.enterContext(patch.object(obj,attr,value))
+        for obj,func,value in [(rs,"reviewed","a"*40),(rs,"verify_group",self.records),
+                (rs,"registration",self.records),(rs.study,"pairs",[]),(rs,"verify_session_parent",parent)]:
+            self.enterContext(patch.object(obj,func,return_value=value))
+        post=self.enterContext(patch.object(rs,"dispatch",side_effect=RuntimeError("synthetic interrupted POST")))
+        with patch.object(rs.study,"available",return_value=(0,29)):
+            with self.assertRaisesRegex(RuntimeError,"Insufficient"):
+                rs.drive(self.case,rs.SESSION_CA)
+        self.assertEqual(rs.base.read(review_path),[parent])
+        with patch.object(rs.study,"available",return_value=(0,30)), patch.object(rs,"find",return_value=None):
+            with self.assertRaisesRegex(RuntimeError,"interrupted POST"):
+                rs.drive(self.case,rs.SESSION_CA)
+        rows=rs.base.read(review_path)
+        self.assertEqual(rows[0],parent)
+        self.assertEqual((rows[1]["parent_score_run"],rows[1]["environment"],rows[1]["held_minutes"]),(123,rs.SESSION_CA,26))
+        with patch.object(rs.study,"available",return_value=(0,30)), patch.object(rs,"find",side_effect=RuntimeError("poll only")):
+            with self.assertRaisesRegex(RuntimeError,"poll only"):
+                rs.drive(self.case,rs.SESSION_CA)
+        self.assertEqual(post.call_count,1)
+
     def test_encrypted_exact_bytes_job_and_recipient_binding(self):
         pem = self.cert(self.root)
         wire = base64.b64decode(rs.pack(self.case, self.records, self.score, pem, self.raws), validate=True)
@@ -111,14 +179,16 @@ class RescoreTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 rs.registration(self.case,rows)
 
-    def official(self, *, wrong=False):
+    def official(self, *, wrong=False, environment=None):
         record = self.records[0]
         rid = f"prediction-{self.score}-1"
         prefix = "A-active/"
         logs = prefix+f"logs/run_evaluation/{rid}/deepseek-flash/{self.case}/"
         with ZipFile(self.root/"evaluation.zip", "w") as file:
             file.writestr("handoff.json",json.dumps({"score":self.score,"relay":self.relay,"ciphertext_sha256":self.ciphertext_digest}))
-            file.writestr(prefix+"provenance.json",json.dumps(dict(record,instance=self.case,scorer_exit=0)))
+            provenance=dict(record,instance=self.case,scorer_exit=0)
+            if environment is not None: provenance["environment"]=environment
+            file.writestr(prefix+"provenance.json",json.dumps(provenance))
             file.writestr(prefix+"evidence/outcome.json",json.dumps({"instance_id":self.case,"official_status":"resolved"}))
             file.writestr(prefix+f"evidence/deepseek-flash.{rid}.json",json.dumps({"total_instances":1,"submitted_ids":[self.case],"resolved_ids":[self.case]}))
             file.writestr(logs+"report.json",json.dumps({self.case:{"resolved":True,"patch_successfully_applied":True}}))
@@ -200,6 +270,24 @@ class RescoreTests(unittest.TestCase):
             z.writestr("A-active/environment.json",json.dumps(rs.requests_receipt(PROBE_OK.encode("ascii"))))
         with self.assertRaises(ValueError):
             rs.verified_outcomes(*args)
+
+    def test_second_grade_requires_native_session_probe_and_environment_receipt(self):
+        from scripts.score_requests_environment import PROBE_OK,SESSION_CA_OK
+
+        self.session_registration()
+        args=self.case,self.records,self.root,{"id":self.score},self.relay,self.ciphertext_digest
+        network=PROBE_OK.encode()
+        for body,expected in [(None,"unscored"),(b"native session rejected fixture certificate","unscored"),
+                              (SESSION_CA_OK.encode()+b"\n","resolved")]:
+            self.official(environment=rs.SESSION_CA)
+            with ZipFile(self.root/"evaluation.zip","a") as z:
+                z.writestr("A-active/evidence/requests-environment.log",network)
+                if body is not None:
+                    z.writestr("A-active/evidence/requests-session-ca.log",body)
+                z.writestr("A-active/environment.json",json.dumps(rs.requests_receipt(network,body,rs.SESSION_CA)))
+            self.assertEqual(rs.verified_outcomes(*args,environment=rs.SESSION_CA)["A-active"],expected)
+            with self.assertRaises(ValueError):
+                rs.verified_outcomes(*args)
 
     def test_workflow_and_per_job_minute_receipts(self):
         spec = yaml.safe_load((rs.ROOT/rs.WORKFLOW).read_text(encoding="utf-8"))

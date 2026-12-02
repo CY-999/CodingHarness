@@ -25,6 +25,7 @@ MAX_INPUT=60000
 ROLES=("active","fallback")
 ASTROPY_REVIEW="astropy__astropy-14182"
 REQUESTS_REVIEW="psf__requests-2317"
+SESSION_CA="requests-session-ca"
 
 
 def digest(data):
@@ -111,14 +112,29 @@ def verify_group(instance):
     return records
 
 
-def batch_ticket(instance,records):
-    return "grade-"+digest(json.dumps([instance,records],sort_keys=True,separators=(",",":")).encode())[:20]
+def fixture_revision():
+    files=("scripts/score_requests_environment.py","scripts/requests_session_ca.py","scripts/evaluate.sh")
+    return {name:digest((ROOT/name).read_bytes().replace(b"\r\n",b"\n")) for name in files}
 
 
-def pack(instance,records,score_id,cert,raws):
+def batch_ticket(instance,records,environment=None):
+    identity=[instance,records]
+    if environment is not None:
+        correction=base.read(PLAN)["scoring_correction"]
+        if (environment!=SESSION_CA or correction["environment"]!=environment or instance!=REQUESTS_REVIEW
+                or correction["instance"]!=instance or correction["parent_ticket"]!=batch_ticket(instance,records)
+                or correction["fixture_sha256"]!=fixture_revision()
+                or [(r["arm"],r["role"]) for r in records]!=[("A","active"),("B","active")]):
+            raise ValueError("Unregistered scoring environment or original sources")
+        identity.extend([environment,correction["parent_ticket"],correction["parent_score_run"],
+                         correction["parent_evidence_sha256"],correction["fixture_sha256"]])
+    return "grade-"+digest(json.dumps(identity,sort_keys=True,separators=(",",":")).encode())[:20]
+
+
+def pack(instance,records,score_id,cert,raws,environment=None):
     payload=io.BytesIO()
     with ZipFile(payload,"w",compression=ZIP_DEFLATED) as z:
-        z.writestr("binding",f"{score_id}/{batch_ticket(instance,records)}/{digest(cert)}")
+        z.writestr("binding",f"{score_id}/{batch_ticket(instance,records,environment)}/{digest(cert)}")
         for n,(record,data) in enumerate(zip(records,raws,strict=True)):
             if digest(data)!=record["jsonl_sha256"]:
                 raise ValueError("Packet source differs from registration")
@@ -134,13 +150,13 @@ def pack(instance,records,score_id,cert,raws):
     return encoded.decode("ascii")
 
 
-def unpack(instance,records,score_id,work,cipher):
+def unpack(instance,records,score_id,work,cipher,environment=None):
     clear=openssl("cms","-decrypt","-binary","-inform","DER","-inkey",work/"key",data=cipher)
     cert=(work/"recipient.pem").read_bytes()
     with ZipFile(io.BytesIO(clear)) as z:
         names=["binding",*[str(i) for i in range(len(records))]]
         if (z.namelist()!=names or any(f.file_size>26*1024*1024 for f in z.infolist()) or
-            z.read("binding").decode()!=f"{score_id}/{batch_ticket(instance,records)}/{digest(cert)}"):
+            z.read("binding").decode()!=f"{score_id}/{batch_ticket(instance,records,environment)}/{digest(cert)}"):
             raise ValueError("Envelope is not bound to this runner and registration")
         for i,record in enumerate(records):
             raw=z.read(str(i))
@@ -199,8 +215,8 @@ def member(archive,name,maximum):
         return z.read(name)
 
 
-def receive(instance,records,score_id,commit,work):
-    ticket=batch_ticket(instance,records)
+def receive(instance,records,score_id,commit,work,environment=None):
+    ticket=batch_ticket(instance,records,environment)
     deadline=time.monotonic()+240
     while time.monotonic()<deadline:
         relay=find("relay",ticket,commit,score_id)
@@ -208,7 +224,7 @@ def receive(instance,records,score_id,commit,work):
             if relay["conclusion"]!="success":
                 raise RuntimeError("Ciphertext relay did not complete")
             cipher=member(artifact(relay,"ciphertext"),"ciphertext.der",MAX_INPUT)
-            unpack(instance,records,score_id,work,cipher)
+            unpack(instance,records,score_id,work,cipher,environment)
             (work/"relay.json").write_text(json.dumps({"score":score_id,"relay":relay["id"],"ciphertext_sha256":digest(cipher)}))
             return
         time.sleep(5)
@@ -245,16 +261,24 @@ def build_receipt(target,instance):
     return receipt
 
 
-def requests_receipt(probe):
+def requests_receipt(probe,session_probe=None,environment=None):
     from scripts.score_requests_environment import PROBE_OK
 
     status="not_observed"
     if probe is not None:
         status="passed" if PROBE_OK.encode("ascii") in probe.splitlines() else "failed"
-    return {"fixture":"isolated-http-https-tcp","probe":status,"sha256":digest(probe) if probe is not None else None}
+    result={"fixture":"isolated-http-https-tcp","probe":status,"sha256":digest(probe) if probe is not None else None}
+    if environment==SESSION_CA:
+        from scripts.score_requests_environment import SESSION_CA_OK
+        verified=session_probe is not None and SESSION_CA_OK.encode("ascii") in session_probe.splitlines()
+        result["session_ca"]={"probe":"passed" if verified else ("failed" if session_probe is not None else "not_observed"),
+                              "sha256":digest(session_probe) if session_probe is not None else None}
+    return result
 
 
-def run_score(instance,records,work):
+def run_score(instance,records,work,environment=None):
+    if environment is not None:
+        batch_ticket(instance,records,environment)
     stage=work/"stage"
     stage.mkdir()
     (stage/"handoff.json").write_bytes((work/"relay.json").read_bytes())
@@ -271,6 +295,8 @@ def run_score(instance,records,work):
             env["EVAL_ASTROPY_BUILD_REVIEW"]="true"
         if instance==REQUESTS_REVIEW:
             env["EVAL_REQUESTS_TLS_REVIEW"]="true"
+            if environment==SESSION_CA:
+                env["EVAL_REQUESTS_SESSION_CA_REVIEW"]="true"
         if subprocess.check_output(["docker","ps","-aq"],env=env).strip():
             raise ValueError("Unexpected pre-existing containers before independent grading")
         with (target/"console.log").open("wb") as log:
@@ -283,8 +309,13 @@ def run_score(instance,records,work):
             base.save(target/"build.json",build_receipt(target,instance))
         if instance==REQUESTS_REVIEW:
             probe=target/"evidence/requests-environment.log"
-            base.save(target/"environment.json",requests_receipt(probe.read_bytes() if probe.is_file() else None))
-        (target/"provenance.json").write_text(json.dumps(dict(record,instance=instance,scorer_exit=proc.returncode)))
+            session_probe=target/"evidence/requests-session-ca.log"
+            base.save(target/"environment.json",requests_receipt(probe.read_bytes() if probe.is_file() else None,
+                session_probe.read_bytes() if session_probe.is_file() else None,environment))
+        provenance=dict(record,instance=instance,scorer_exit=proc.returncode)
+        if environment is not None:
+            provenance["environment"]=environment
+        (target/"provenance.json").write_text(json.dumps(provenance))
 
 
 def dispatch(role,instance,ticket,commit,score_id,limit,encrypted=""):
@@ -331,7 +362,7 @@ def settle(row,runs,folder):
     row.update(state="finished",held_minutes=minutes,rounded_job_minutes=minutes,runner_seconds=seconds)
 
 
-def verified_outcomes(instance,records,folder,run,relay_id,cipher_digest):
+def verified_outcomes(instance,records,folder,run,relay_id,cipher_digest,environment=None):
     result={}
     with ZipFile(folder/"evaluation.zip") as z:
         if len(set(z.namelist()))!=len(z.namelist()):
@@ -346,14 +377,17 @@ def verified_outcomes(instance,records,folder,run,relay_id,cipher_digest):
             status="unscored"
             if prefix+"provenance.json" in z.namelist():
                 provenance=json.loads(z.read(prefix+"provenance.json"))
-                if any(provenance[k]!=v for k,v in r.items()) or provenance["instance"]!=instance:
+                if (any(provenance[k]!=v for k,v in r.items()) or provenance["instance"]!=instance
+                        or provenance.get("environment")!=environment):
                     raise ValueError("Scored provenance differs from registration")
                 if instance==REQUESTS_REVIEW:
                     name=prefix+"evidence/requests-environment.log"
-                    note=requests_receipt(z.read(name) if name in z.namelist() else None)
+                    session_name=prefix+"evidence/requests-session-ca.log"
+                    note=requests_receipt(z.read(name) if name in z.namelist() else None,
+                                         z.read(session_name) if session_name in z.namelist() else None,environment)
                     if json.loads(z.read(prefix+"environment.json"))!=note:
                         raise ValueError("Offline fixture receipt differs from its independent preflight")
-                    if note["probe"]!="passed":
+                    if note["probe"]!="passed" or (environment==SESSION_CA and note["session_ca"]["probe"]!="passed"):
                         result[key]="unscored"
                         continue
                 if prefix+"evidence/outcome.json" in z.namelist():
@@ -384,10 +418,54 @@ def verified_outcomes(instance,records,folder,run,relay_id,cipher_digest):
     return result
 
 
-def drive(instance):
+def verify_session_parent(instance,records,ledger):
+    """The one registered correction requires the prior, byte-identical dual-arm TLS failure."""
+    batch_ticket(instance,records,SESSION_CA)
+    correction=base.read(PLAN)["scoring_correction"]
+    parents=[row for row in ledger if row["ticket"]==correction["parent_ticket"]]
+    if len(parents)!=1:
+        raise ValueError("Expected exactly one prior environment receipt")
+    row=parents[0]
+    if (row["state"]!="finished" or row.get("environment") is not None or row["instance"]!=instance
+            or row["score_run"]!=correction["parent_score_run"] or row["sources"]!=records
+            or row["conclusion"]!="success" or row.get("evidence_error")
+            or row["evidence_sha256"]!=correction["parent_evidence_sha256"] or row["held_cny"]!="0"):
+        raise ValueError("Prior scored pair is incomplete or outside the registered correction")
+    folder=STORE/str(row["score_run"])
+    for role in ("score","relay"):
+        run=base.read(folder/(role+"-run.json"))
+        trusted(run,role,row["ticket"],row["sha"],0 if role=="score" else row["score_run"])
+        if run["id"]!=row[role+"_run"] or run["status"]!="completed" or run["conclusion"]!="success":
+            raise ValueError("Previous encrypted handoff did not complete")
+    for name,checksum in (("evaluation.zip",row["evidence_sha256"]),("sealed-evaluation.zip",row["wire_sha256"])):
+        with (folder/name).open("rb") as stream:
+            if hashlib.file_digest(stream,"sha256").hexdigest()!=checksum:
+                raise ValueError("Prior scoring artifact does not match its immutable digest")
+    outcomes=verified_outcomes(instance,records,folder,{"id":row["score_run"]},row["relay_run"],row["ciphertext_sha256"])
+    if outcomes!=row["outcomes"] or outcomes!={"A-active":"unresolved","B-active":"unresolved"}:
+        raise ValueError("Unexpected prior official outcome pair")
+    failed_checks=[]
+    with ZipFile(folder/"evaluation.zip") as archive:
+        for arm in ("A","B"):
+            root=f"{arm}-active/logs/run_evaluation/prediction-{row['score_run']}-1/deepseek-flash/{instance}/"
+            report=json.loads(archive.read(root+"report.json"))[instance]
+            checks=report["tests_status"]["PASS_TO_PASS"]["failure"]
+            output=archive.read(root+"test_output.txt").decode("utf8","replace")
+            sections=re.split(r"(?m)^_{3,}\s+(.+?)\s+_{3,}\s*$",output)
+            if len(checks)!=1 or not any(checks[0].split("::")[-1] in title
+                    and "certificate_verify_failed" in body.lower() and "unable to get local issuer certificate" in body.lower()
+                    for title,body in zip(sections[1::2],sections[2::2])):
+                raise ValueError("The registered historical-client TLS failure was not confirmed")
+            failed_checks.append(checks[0])
+    if failed_checks[0]!=failed_checks[1]:
+        raise ValueError("Prior pair did not share the registered environment failure")
+    return row
+
+
+def drive(instance,environment=None):
     records=verify_group(instance)
     commit=reviewed()
-    ticket=batch_ticket(instance,records)
+    ticket=batch_ticket(instance,records,environment)
     limit=6+8*len(records)
     STORE.mkdir(parents=True,exist_ok=True)
     with ledger_lock(study.LEDGER),ledger_lock(LEDGER):
@@ -400,7 +478,15 @@ def drive(instance):
             raise RuntimeError("Registered original pairs have priority")
         if registration(instance,rows)!=records: raise ValueError("Original pair differs from registration")
         ledger=base.read(LEDGER) if LEDGER.exists() else []
-        row=next((r for r in ledger if r["ticket"]==ticket),None)
+        parent=verify_session_parent(instance,records,ledger) if environment==SESSION_CA else None
+        matching=[r for r in ledger if r["ticket"]==ticket]
+        if len(matching)>1:
+            raise ValueError("Duplicate local review reservation")
+        row=matching[0] if matching else None
+        if row and (row["instance"]!=instance or row["sources"]!=records or row.get("environment")!=environment
+                    or row.get("parent_score_run")!=(parent["score_run"] if parent else None)):
+            raise ValueError("Existing review reservation belongs to a different environment")
+        if row and row["state"]=="finished": return
         if row is None:
             if any(r["state"]!="finished" for r in ledger): raise RuntimeError("Existing regrade still active")
             reserve=limit+4  # two jobs, advance allowance of one minute for each
@@ -408,11 +494,12 @@ def drive(instance):
             if find("score",ticket,commit,0): raise RuntimeError("Unowned existing remote regrade")
             row=dict(ticket=ticket,instance=instance,sha=commit,limit=limit,held_minutes=reserve,held_cny="0",
                      state="score_intent",sources=records,created=time.time())
+            if parent:
+                row.update(environment=environment,parent_score_run=parent["score_run"])
             ledger.append(row)
             base.save(LEDGER,ledger)
             dispatch("score",instance,ticket,commit,0,limit)
         if row["sha"]!=commit: raise ValueError("Revision changed after reservation")
-        if row["state"]=="finished": return
         deadline=time.monotonic()+60*(limit+3)
         while time.monotonic()<deadline:
             score=find("score",ticket,commit,0)
@@ -436,7 +523,8 @@ def drive(instance):
                         (folder/"evaluation.zip").write_bytes(clear)
                         row["evidence_sha256"]=digest(clear)
                         try:
-                            row["outcomes"]=verified_outcomes(instance,records,folder,score,row.get("relay_run"),row.get("ciphertext_sha256"))
+                            row["outcomes"]=verified_outcomes(instance,records,folder,score,row.get("relay_run"),
+                                                              row.get("ciphertext_sha256"),environment)
                         except (KeyError,ValueError,TypeError):
                             row["evidence_error"]="incomplete_or_inconsistent_official_evidence"
                     row["conclusion"]=score["conclusion"]
@@ -448,7 +536,7 @@ def drive(instance):
                     if outer:
                         cert=member(outer,"recipient.pem",8192)
                         raw=[original(instance,next(x for x in rows if x["run"]==r["source_run"]),r["role"])[1] for r in records]
-                        payload=pack(instance,records,score["id"],cert,raw)
+                        payload=pack(instance,records,score["id"],cert,raw,environment)
                         row.update(state="relay_intent",recipient_sha256=digest(cert),ciphertext_sha256=digest(base64.b64decode(payload)))
                         base.save(LEDGER,ledger)
                         dispatch("relay",instance,ticket,commit,score["id"],limit,payload)
@@ -467,6 +555,7 @@ def main():
     for name in ("drive","check","receive","score"):
         c=commands.add_parser(name)
         c.add_argument("instance")
+        if name=="drive": c.add_argument("--environment",choices=[SESSION_CA])
         if name in ("receive","score"): c.add_argument("work",type=Path)
     a=p.parse_args()
     if a.cmd=="register":
@@ -479,14 +568,15 @@ def main():
         with PLAN.open("x",encoding="utf8") as f: f.write(json.dumps(report,indent=2)+"\n")
         return
     if a.cmd=="drive":
-        drive(a.instance)
+        drive(a.instance,a.environment)
         return
     records=verify_group(a.instance)
-    if os.environ["TICKET"]!=batch_ticket(a.instance,records) or int(os.environ["LIMIT"])!=6+8*len(records):
+    environment=None if os.environ["TICKET"]==batch_ticket(a.instance,records) else SESSION_CA
+    if os.environ["TICKET"]!=batch_ticket(a.instance,records,environment) or int(os.environ["LIMIT"])!=6+8*len(records):
         raise ValueError("Unregistered case, transport or deadline")
     if a.cmd=="receive":
-        receive(a.instance,records,int(os.environ["GITHUB_RUN_ID"]),os.environ["GITHUB_SHA"],a.work)
-    if a.cmd=="score": run_score(a.instance,records,a.work)
+        receive(a.instance,records,int(os.environ["GITHUB_RUN_ID"]),os.environ["GITHUB_SHA"],a.work,environment)
+    if a.cmd=="score": run_score(a.instance,records,a.work,environment)
 
 
 if __name__=="__main__": main()

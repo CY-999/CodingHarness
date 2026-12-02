@@ -10,10 +10,12 @@ import tempfile
 from unittest.mock import patch
 
 if __package__:
-    from . import official_evaluation
+    from . import official_evaluation, requests_session_ca
+    from .requests_session_ca import SESSION_CA_OK
     from .study_archive import openssl
 else:
-    import official_evaluation
+    import official_evaluation, requests_session_ca
+    from requests_session_ca import SESSION_CA_OK
     from study_archive import openssl
 
 
@@ -113,6 +115,8 @@ def main():
             or httpbin.attrs["HostConfig"]["PortBindings"]):
         raise ValueError("Unexpected base HTTP fixture")
     image = os.environ["IMAGE"] + ":latest"
+    session_review = os.environ.get("EVAL_REQUESTS_SESSION_CA_REVIEW") == "true"
+    wheel = requests_session_ca.wheel_bytes() if session_review else None
     with tempfile.TemporaryDirectory() as temp, ExitStack() as cleanup:
         ca, leaf = certificates(Path(temp))
         supply(httpbin, leaf)
@@ -153,6 +157,8 @@ def main():
                 raise ValueError("Unexpected Requests grading environment")
             options.update(environment={"REQUESTS_CA_BUNDLE": CA}, dns=["127.0.0.1"],
                            dns_opt=["timeout:1", "attempts:1"])
+            if session_review:
+                options["environment"]["PYTHONPATH"] = requests_session_ca.OVERLAY
             container = create(collection, image_name, **options)
             graders.add(container.id)
             return container
@@ -162,6 +168,13 @@ def main():
             if container.id in graders:
                 deadline.connect(container)
                 supply(container, ca)
+                if session_review:
+                    source = Path(requests_session_ca.__file__).read_text(encoding="utf-8")
+                    probe = subprocess.run(["docker", "exec", "-i", "-w", "/tmp", container.id, PYTHON, "-I", "-c", source],
+                                           input=wheel, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=70)
+                    Path("evidence/requests-session-ca.log").write_bytes(probe.stdout)
+                    if probe.returncode or probe.stdout.decode().splitlines()[-1:] != [SESSION_CA_OK]:
+                        raise RuntimeError("Frozen client default CA probe failed")
                 container.reload()
                 if set(container.attrs["NetworkSettings"]["Networks"]) != {primary_name, deadline.name}:
                     raise RuntimeError("Unexpected scorer connections")

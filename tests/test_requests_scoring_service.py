@@ -40,6 +40,22 @@ class OfflineRequestsServiceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fixture.supply(SimpleNamespace(id="isolated-grader"), {"ca.key": b"test"})
 
+    def test_disposable_provider_preserves_the_current_roots(self):
+        from scripts import requests_session_ca as provider
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            ca, _ = fixture.certificates(root)
+            original = (root / "server.crt").read_bytes()
+            target = root / "overlay.pem"
+            provider.extend_bundle(target, original, ca[fixture.CA_NAME])
+            self.assertEqual(target.read_bytes(), original + b"\n" + ca[fixture.CA_NAME])
+            with self.assertRaises(ValueError):
+                provider.extend_bundle(target, target.read_bytes(), ca[fixture.CA_NAME])
+            with self.assertRaises(ValueError):
+                provider.extend_bundle(target, original, (root / "server.key").read_bytes())
+        compile(provider.CHECK, "frozen-client-probe", "exec")
+        self.assertEqual(provider.SESSION_CA_OK, fixture.SESSION_CA_OK)
+
     def test_default_scoring_entry_is_unchanged(self):
         shell = Path("scripts/evaluate.sh").read_text()
         self.assertIn("scorer=scripts/official_evaluation.py", shell)

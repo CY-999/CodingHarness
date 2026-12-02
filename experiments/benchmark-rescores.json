@@ -1,6 +1,19 @@
 {
   "scope": "Identical nonempty predictions from both arms of each listed case. No additional inference.",
   "analysis": "Fill an unavailable primary verdict only with a verified official regrade. Keep definitive original verdicts and report their environment sensitivity separately.",
+  "scoring_correction": {
+    "environment": "requests-session-ca",
+    "instance": "psf__requests-2317",
+    "parent_ticket": "grade-7c5a8e0ae754b41177d1",
+    "parent_score_run": 46862929279,
+    "parent_evidence_sha256": "94bd5f483e45c971bfc74de468a4308663d34df4b88a3de98a3519a49177ea79",
+    "fixture_sha256": {
+      "scripts/score_requests_environment.py": "79357b046f5ae1a6a96e0ad334d464fb3c24de70fe1a6c595babde79a51218c5",
+      "scripts/requests_session_ca.py": "468293eefb10334bdc370978e0617edc106d513f4cdeae6660ffaddcc84958b6",
+      "scripts/evaluate.sh": "f0512b32b91e995276607f9d259abb682830df4b424c6c17628720fcc5fac0a6"
+    },
+    "reason": "The prior isolated HTTP/TLS probe passed. Both original submissions encountered the same missing certificate authority in the historical client's preconfigured session."
+  },
   "cases": {
     "psf__requests-2317": [
       {

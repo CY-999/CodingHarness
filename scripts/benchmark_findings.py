@@ -5,7 +5,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from harness.delivery import BUDGET_EXITS
-from scripts.benchmark_report import ROOT, SCORED, STORE, read
+from scripts.benchmark_report import ROOT, SCORED, STORE, read, rescore_table
 from scripts.study_report import table
 
 
@@ -82,7 +82,8 @@ def delivery_diagnostics(cases, verified):
         receipts = [r for r in rows if r.get("delivery")]
         fired = [r for r in receipts if r["termination"] in BUDGET_EXITS]
         passed = [r for r in fired if r["delivery"]["source"] == "fallback"]
-        counts = Counter(r.get("fallback_status") for r in passed)
+        counts = Counter(c["outcomes"][system] for c in cases
+                         if c["runs"].get(arm,{}).get("delivery",{}).get("source") == "fallback")
         denied = Counter(r["delivery"]["reason"] for r in receipts if r["delivery"]["source"] == "none")
         refused[system] = denied
         rule_table.append([system,len(receipts),sum(r["termination"]!="Submitted" for r in receipts),len(fired),
@@ -145,6 +146,37 @@ def provider_diagnostics(verified):
             "超过上下文上限、实测输入超过整包字节上界，或输出超过预留上限。未发送的被拦请求体现在终止状态中。"]
 
 
+def termination_comparison(cases):
+    pairs = [c for c in cases if {"A","B"} <= c["runs"].keys()]
+    groups = {}
+    for case in pairs:
+        groups.setdefault(case["runs"]["B"]["termination"] or "unknown",[]).append(case)
+    def counts(group, arm, metric):
+        values = [c["runs"][arm].get(metric) for c in group]
+        return sum(values) if all(x is not None for x in values) else None
+    rows = []
+    for cause,group in sorted(groups.items()):
+        cells=[]
+        for metric in ("model_calls","tool_calls"):
+            cells.append(" / ".join("—" if (x:=counts(group,arm,metric)) is None else str(x) for arm in ("A","B")))
+        solved = " / ".join(str(sum(c["outcomes"][s]=="resolved" for c in group)) for s in ("A","B","C"))
+        rows.append([cause,len(group),*cells,solved])
+    blocks=[table(["B 终止状态","配对数","A / B 模型调用","A / B 工具执行","A / B / C 确认解决"],rows)]
+    def call_delta(group):
+        a,b=(counts(group,k,"model_calls") for k in ("A","B"))
+        return b-a if a is not None and b is not None else None
+    timeouts=groups.get("ToolTimeout",[])
+    if timeouts:
+        other=[c for c in pairs if c["runs"]["B"]["termination"]!="ToolTimeout"]
+        x,y,z=(call_delta(g) for g in (timeouts,other,pairs))
+        if None not in (x,y,z):
+            blocks.append(f"按 B 的终止状态事后分层，{len(timeouts)} 条工具超时轨迹的 B−A 模型调用差为 {x:+d}，"
+                          f"其余 {len(other)} 题为 {y:+d}，全部合计 {z:+d}。"
+                          + ("总体调用数下降主要来自超时后提前停止。" if x<0<y and z<0 else "")
+                          + "该分层描述观察到的终态，无法单独估计超时处理的因果效应。")
+    return blocks
+
+
 def render(results, audit):
     verified, checks = audit_match(results, audit)
     cases, perf, comps = results["cases"], results["performance"], results["comparisons"]
@@ -205,7 +237,16 @@ def render(results, audit):
         f"A、B 的累计输入缓存命中率分别为 {percent(results['arms']['A']['cache_hit_rate'])}、{percent(results['arms']['B']['cache_hit_rate'])}。"
         "峰值输入一行列出各臂最大值与逐题中位数。端到端时长包括排队、推理、评分与归档；Runner 分钟按作业向上取整。"
         "统一峰价按每百万命中输入 ¥0.04、未命中输入 ¥2、输出 ¥8 重算；实际时段费用由已结算用量和分时费率计算。",
-        *provider_diagnostics(verified), "## 兜底交付与轨迹核验"])
+        *provider_diagnostics(verified), *termination_comparison(cases), "## 兜底交付与轨迹核验"])
+    fees = results["paired_efficiency"]["estimated_cny"]
+    peak = results["paired_efficiency"]["uniform_peak_cny"]
+    if fees["n"] and peak["n"]:
+        sensitivity = fees["leave_one_out"]
+        reversal = len(sensitivity)==2 and Decimal(sensitivity[0])<0<Decimal(sensitivity[1])
+        blocks.insert(-1,f"{fees['n']} 个费用可配对实例的 B−A 时段费用合计 ¥{fmt(fees['sum'],8)}，"
+                      f"逐题差中位数 ¥{fmt(fees['median'],8)}。"
+                      + ("剔除任一单题的总差范围跨零，费用方向对个别题目敏感。" if reversal else "")
+                      + f"统一峰价下配对总差为 ¥{fmt(peak['sum'],8)}，剔一题总差范围为 ¥{interval(peak['leave_one_out'],8)}。")
     shared = []
     for case in cases:
         key = case["instance"]
@@ -219,6 +260,11 @@ def render(results, audit):
     q = sum(p["first_request_equal"] is True for p in shared)
     distinct = sum(p["first_request_equal"] is True and p["first_distinct_action"] == 1 for p in shared)
     model_calls = sum(v["model"]["calls"] for v in verified.values())
+    gains={}
+    for variant,arm in (("A+","A"),("C","B")):
+        gains[variant]={case["instance"] for case in cases if case["outcomes"][variant]=="resolved"
+                        and case["outcomes"][arm] in {"unresolved","empty_patch"}}
+    shared_gains=sorted(gains["A+"] & gains["C"])
     extra_runs = []
     for arm,variant in (("A","A+"),("B","C")):
         admitted = [v for (i,s),v in verified.items() if s == arm and v["delivery"]["source"] == "fallback"]
@@ -235,6 +281,9 @@ def render(results, audit):
                           f"{len(additional_time)} / {sum(additional_time)}" if additional_time else "—"])
     blocks.extend([table(["口径","规则新增预测","独立核验新增预测","可判新增解决","可判回退","已核验额外模型调用",
                          "有额外评分时长记录数 / 总秒数"],extra_runs),
+        f"A+ 与 C 同轨迹兜底各新增解决 {len(gains['A+'])}、{len(gains['C'])} 题，其中 {len(shared_gains)} 题重合。"
+        + ("共同新增解决的实例为 " + "、".join(shared_gains) + "。" if shared_gains else "")
+        + "两臂共享的交付收益应与独立采样下的 Runtime 差异分别解读。",
         f"原始请求与响应逐笔核验覆盖 {len(verified)}/{done} 臂、{model_calls:,} 次调用。"
         f"{len(shared)} 个双臂样本可比较首请求，其中 {q} 个首请求字节一致；其中 {distinct} 个在首次模型动作就出现分歧。"
         f"对已核验的 B→C，报告逐题绑定相同的轨迹 SHA-256；后处理只增加必要的工作树检查和官方评分。"
@@ -271,31 +320,14 @@ def render(results, audit):
         "`python -m scripts.benchmark_audit`、`python -m scripts.benchmark_report --publish`、`python -m scripts.benchmark_findings`。"
         "报告只发布可追溯的汇总数据。原始请求、工具命令和补丁正文存放于受控研究归档中。"])
     if results.get("rescores"):
-        by_id = {row["instance"]: row for row in cases}
-        reviews = []
-        for rescore in results["rescores"]:
-            case = by_id[rescore["instance"]]
-            for source in rescore["sources"]:
-                arm, role = source["arm"], source["role"]
-                key = arm+"-"+role
-                system = arm if role == "active" else {"A": "A+", "B": "C"}[arm]
-                check = rescore["environment_checks"].get(key, {})
-                environment = "—"
-                if "editable_install" in check:
-                    environment = f"{check['wheel_count']} 个 wheel，可编辑安装 {check['editable_install']}"
-                elif "probe" in check:
-                    environment = f"隔离 HTTP、HTTPS 与 TCP 预检 {check['probe']}"
-                run = rescore["score_run"]
-                reviews.append([case["instance"],system,case["original_outcomes"][system],rescore["outcomes"][key],
-                    environment,f"[{run}](https://github.com/CY-999/CodingHarness/actions/runs/{run})"])
         notes = {
             "psf__requests-2317": "Requests 的两份原预测遇到网络基础设施错误。修复提供隔离的真实 HTTP 和 HTTPS 服务、不同主机名的普通 HTTP 服务及 TCP 超时条件。",
             "astropy__astropy-14182": "Astropy 的原评分运行了目标测试，但可编辑安装报告构建依赖缺失。该题在相同 wheelhouse 增补固定版本 setuptools 后做敏感性复验。",
         }
-        explanations = "".join(notes.get(r["instance"], "") for r in results["rescores"])
+        explanations = "".join(notes.get(i, "") for i in dict.fromkeys(r["instance"] for r in results["rescores"]))
         blocks.extend(["## 原预测的环境复验", explanations +
-            "复验以原预测摘要登记，没有追加模型请求。主分析保留有效原判，以通过逐字节校验的有效复验补入原先未判的预测。",
-            table(["实例","交付口径","原评分","复验","环境收据","评分作业"], reviews)])
+            "每次复验使用同一原预测，模型调用增量为零。主分析保留已有可判原成绩，原基础设施异常由最新一轮环境合格、"
+            "且官方证据完备的复验补齐。各轮均独立列出，作业分钟按批次计一次。",rescore_table(results)])
     samples = []
     for phase, label in (("inference", "推理及镜像准备"), ("active_grading", "主动预测评分"),
                          ("fallback_grading", "新增兜底预测评分")):

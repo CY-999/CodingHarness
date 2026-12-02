@@ -8,6 +8,7 @@ import json
 from math import ceil, comb, floor
 from pathlib import Path
 import random
+import re
 from statistics import median
 from zipfile import Path as ZipPath, ZipFile
 
@@ -190,19 +191,39 @@ def collect_rescores(cases):
     ledger = read(rescore.LEDGER)
     collected = []
     minutes = 0
-    for row in ledger:
+    seen_runs, seen_tickets = set(), set()
+    for row in sorted(ledger, key=lambda r:r["created"]):
         if row["state"] != "finished":
             continue
         case = by_id[row["instance"]]
         records = rescore.verify_group(case["instance"])
-        if row["sources"] != records or "original_outcomes" in case:
-            raise ValueError("Duplicate regrade or provenance differs from registration")
+        if row["sources"] != records or row["ticket"] in seen_tickets:
+            raise ValueError("Duplicate ticket or provenance differs from registration")
+        seen_tickets.add(row["ticket"])
+        environment = row.get("environment")
+        if row["ticket"] != rescore.batch_ticket(case["instance"],records,environment):
+            raise ValueError("Rescore ticket does not match its registered environment")
+        if environment:
+            parent = rescore.verify_session_parent(case["instance"],records,ledger)
+            if parent["score_run"] != row["parent_score_run"] or parent["score_run"] not in seen_runs:
+                raise ValueError("Unverified predecessor of the scoring correction")
         folder = rescore.STORE / str(row["score_run"])
         elapsed = billed = 0
+        per_job = {}
         for role in ("score", "relay"):
             if row.get(role+"_run") is not None:
+                run_id = row[role+"_run"]
+                if run_id in seen_runs:
+                    raise ValueError("Scoring or transfer run counted twice")
+                seen_runs.add(run_id)
+                identity = read(folder / (role+"-run.json"))
+                rescore.trusted(identity,role,row["ticket"],row["sha"],0 if role=="score" else row["score_run"])
                 jobs = read(folder / (role+"-jobs.json"))
+                if identity["id"] != run_id or identity["status"] != "completed" or any(
+                    j["run_id"] != run_id or j["head_sha"] != row["sha"] or j["run_attempt"] != 1 for j in jobs):
+                    raise ValueError("Wrong job identity attached to scoring receipt")
                 seconds, charge, _ = rescore.base.budget_minutes(jobs, {"score": row["limit"], "relay": 2})
+                per_job[role] = dict(run=run_id, seconds=seconds, minutes=charge)
                 elapsed += seconds
                 billed += charge
         if (elapsed != row["runner_seconds"] or billed != row["rounded_job_minutes"]
@@ -217,44 +238,125 @@ def collect_rescores(cases):
                         raise ValueError("Regrade archive digest changed")
             if not row.get("evidence_error"):
                 outcomes = rescore.verified_outcomes(case["instance"], records, folder,
-                    {"id": row["score_run"]}, row.get("relay_run"), row.get("ciphertext_sha256"))
+                    {"id": row["score_run"]}, row.get("relay_run"), row.get("ciphertext_sha256"),
+                    **({"environment":environment} if environment else {}))
         if outcomes != row["outcomes"]:
             raise ValueError("Regrade verdict differs from independent check")
-        case["original_outcomes"] = case["outcomes"].copy()
-        sensitivity = case["outcomes"].copy()
+        original = case.setdefault("original_outcomes",case["outcomes"].copy())
+        sensitivity = original.copy()
+        per_case = case.setdefault("rescore_attempts",[])
+        if per_case and not environment:
+            raise ValueError("A repeated review requires its registered, distinct correction")
+        checks = {}
         for r in records:
             arm = r["arm"]
             source = case["runs"][arm]
             delivered = "C" if arm == "B" else "A+"
             if source["run"] != r["source_run"] or source["sha"] != r["source_sha"]:
                 raise ValueError("Regrade source is not the original arm")
+            source_record, _ = rescore.original(case["instance"],dict(source,instance=case["instance"],
+                                                source=source["delivery"]["source"]),r["role"])
+            if source_record != r:
+                raise ValueError("Original prediction JSONL or patch differs from registration")
             prefix = "active" if r["role"] == "active" else "delivered"
             delivery = source["delivery"]
             if (delivery["source"] != r["role"] or delivery[prefix+"_bytes"] != r["patch_bytes"]
                     or delivery[prefix+"_patch_sha256"] != r["patch_sha256"]):
                 raise ValueError("Regrade prediction does not match verified original delivery")
             systems = [delivered] if r["role"] == "fallback" else [arm, delivered]
-            outcome = outcomes[arm + "-" + r["role"]]
+            label = arm+"-"+r["role"]
+            outcome = outcomes[label]
+            check = rescore_environment(folder/"evaluation.zip",case["instance"],row["score_run"],label,environment)
+            checks[label] = check
             for key in systems:
                 sensitivity[key] = outcome
-                if case["outcomes"][key] not in SCORED and outcome in SCORED:
-                    case["outcomes"][key] = outcome
-        case["rescore_outcomes"] = sensitivity
-        published = {k: row.get(k) for k in ("instance","sha","score_run","relay_run","conclusion",
+                use_rescore(case,key,outcome,check["eligible_for_primary"],row["score_run"])
+        per_case.append({"score_run":row["score_run"],"outcomes":sensitivity,"environment":environment})
+        published = {k: row.get(k) for k in ("instance","ticket","environment","parent_score_run","sha","score_run","relay_run","conclusion",
                          "evidence_error","wire_sha256","sources","outcomes","rounded_job_minutes","runner_seconds")}
-        checks = {}
-        for r in records:
-            prefix = r["arm"]+"-"+r["role"]
-            build = zip_json(folder/"evaluation.zip", prefix+"/build.json")
-            service = zip_json(folder/"evaluation.zip", prefix+"/environment.json")
-            if build:
-                checks[prefix] = {k:build[k] for k in ("wheel_count","editable_install")}
-            if service:
-                checks[prefix] = {k:service[k] for k in ("fixture","probe")}
         published["environment_checks"] = checks
+        published["job_usage"] = per_job
+        published["attempt"] = len(per_case)
         collected.append(published)
         minutes += row["rounded_job_minutes"]
     return collected, minutes, sum(r["held_minutes"] for r in ledger)
+
+
+def use_rescore(case,system,outcome,eligible,run):
+    if (case["original_outcomes"][system] in {"infra_failure","evaluation_error","unscored","unclassified"}
+            and eligible and outcome in {"resolved","unresolved"}):
+        case["outcomes"][system] = outcome
+        case.setdefault("primary_rescore_runs",{})[system] = run
+
+
+def rescore_environment(path, instance, run, label, environment):
+    """Check original environmental evidence, independently of which prediction solved a task."""
+    from scripts import benchmark_rescore as rs
+
+    check = {"eligible_for_primary": False, "disposition":"environment_unverified"}
+    if not path.is_file():
+        return check
+    prefix = label+"/"
+    log = prefix+f"logs/run_evaluation/prediction-{run}-1/deepseek-flash/{instance}/"
+    with ZipFile(path) as z:
+        names = set(z.namelist())
+        raw = z.read(log+"test_output.txt") if log+"test_output.txt" in names else b""
+        counts, failures = {}, []
+        if log+"report.json" in names:
+            report = json.loads(z.read(log+"report.json"))[instance]
+            for key in ("FAIL_TO_PASS","PASS_TO_PASS"):
+                test = report["tests_status"][key]
+                counts[key] = {"passed":len(test["success"]),"failed":len(test["failure"])}
+                failures.extend(test["failure"])
+        check["test_counts"] = counts
+        if instance == rs.REQUESTS_REVIEW:
+            note = zip_json(path,prefix+"environment.json")
+            if not note:
+                return check
+            probe = prefix+"evidence/requests-environment.log"
+            receipt = rs.requests_receipt(z.read(probe) if probe in names else None)
+            if any(note.get(k) != receipt.get(k) for k in ("probe","sha256","fixture")):
+                raise ValueError("Requests network probe digest or result differs")
+            check.update(probe=note["probe"],fixture=note["fixture"])
+            if environment == "requests-session-ca":
+                from scripts.score_requests_environment import SESSION_CA_OK
+                probe = prefix+"evidence/requests-session-ca.log"
+                content = z.read(probe) if probe in names else None
+                session = note.get("session_ca",{})
+                if content is not None and session.get("sha256") != rs.digest(content):
+                    raise ValueError("Requests session-CA probe digest differs")
+                passed = content is not None and SESSION_CA_OK.encode("ascii") in content.splitlines()
+                check["session_ca"] = "passed" if passed else "unverified"
+                check["eligible_for_primary"] = note["probe"]=="passed" and passed and session.get("probe")=="passed"
+            else:
+                # The initial probe tested HTTPS directly, without testing the original Session CA lookup.
+                output = raw.decode("utf8","replace")
+                sections = re.split(r"(?m)^_{3,}\s+(.+?)\s+_{3,}\s*$",output)
+                tls = any(name.split("::")[-1] in heading and "certificate verify failed" in body.lower()
+                          and "unable to get local issuer certificate" in body.lower()
+                          for name in failures for heading,body in zip(sections[1::2],sections[2::2]))
+                check["disposition"] = "residual_fixture_ca_trust" if tls else "session_ca_unverified"
+                return check
+        elif instance == rs.ASTROPY_REVIEW:
+            note = zip_json(path,prefix+"build.json")
+            wheels = prefix+"evidence/build-wheel-sha256.txt"
+            if not note or wheels not in names or not raw:
+                return check
+            receipts = {line.split()[1]:line.split()[0] for line in z.read(wheels).decode().splitlines()}
+            lines = raw.decode("utf8","replace").splitlines()
+            starts = [i for i,l in enumerate(lines) if re.match(r"^\+ (?:[^ ]*/)?(?:pip|python -m pip) install\b",l)]
+            end = next((i for i in range(starts[-1]+1,len(lines)) if lines[i].startswith("+ ")),len(lines)) if starts else 0
+            installed = bool(starts) and any(re.match(r"^Successfully installed (?:\S+ )*astropy-[^ ]+",l)
+                                              for l in lines[starts[-1]+1:end])
+            if (rs.digest(raw) != note.get("test_output_sha256") or len(receipts)!=note["wheel_count"]
+                    or installed != (note["editable_install"]=="succeeded")
+                    or note["setuptools"] != {n:h for n,h in receipts.items() if n.startswith("setuptools-")}):
+                raise ValueError("Astropy build receipt and independent log disagree")
+            check.update(wheel_count=len(receipts),editable_install=note["editable_install"])
+            check["eligible_for_primary"] = installed and "setuptools-68.0.0-py3-none-any.whl" in receipts
+        if check["eligible_for_primary"]:
+            check["disposition"] = "environment_verified"
+        return check
 
 
 def build():
@@ -324,7 +426,8 @@ def render(d):
     def cell(row,arm,key):
         r=row["runs"].get(arm,{})
         score=row["outcomes"][key]
-        return f"[{score}](https://github.com/CY-999/CodingHarness/actions/runs/{r['run']})" if r else score
+        run=row.get("primary_rescore_runs",{}).get(key,r.get("run"))
+        return f"[{score}](https://github.com/CY-999/CodingHarness/actions/runs/{run})" if run else score
     blocks.append(table(["实例","A","B","C","A+","A / B 模型调用","A / B 工具","A / B 时段费用 ¥","B 交付依据"],
                         [[c["instance"],cell(c,"A","A"),cell(c,"B","B"),c["outcomes"]["C"],c["outcomes"]["A+"],
                           *[" / ".join(str(c["runs"].get(a,{}).get(k,"—")) for a in ("A","B")) for k in
@@ -340,21 +443,38 @@ def render(d):
                    table(["指标","配对数","总差","中位数","剔除单题的总差范围"],
                          [[k,v["n"],v["sum"],v["median"]," 至 ".join(v["leave_one_out"])] for k,v in d["paired_efficiency"].items()])])
     if d["rescores"]:
-        case_by_id = {case["instance"]: case for case in d["cases"]}
-        reviews = []
-        for review in d["rescores"]:
-            case = case_by_id[review["instance"]]
-            for source in review["sources"]:
-                arm, role = source["arm"], source["role"]
-                variant = arm if role == "active" else {"A": "A+", "B": "C"}[arm]
-                run = review["score_run"]
-                reviews.append([case["instance"], variant, case["original_outcomes"][variant],
-                    review["outcomes"][arm+"-"+role], str(source["source_run"]),
-                    f"[{run}](https://github.com/CY-999/CodingHarness/actions/runs/{run})"])
         blocks.extend(["## 原预测的独立环境复验",
-            "原评分有效时保留在主表。原评分缺失且复验有可核验结果时补入主表。两次评分使用相同的原预测字节。",
-            table(["实例","系统","原评分","复验","来源作业","复验作业"], reviews)])
+            "每行对应同一原预测在该轮环境下的官方判定。合格的复验可补齐原基础设施未判项。每次作业的分钟数按整批计一次。"
+            "下列补丁摘要为 SHA-256 前 12 位，完整摘要与两项作业收据均在机读数据中。",rescore_table(d)])
     return "\n\n".join(blocks)+"\n"
+
+
+def rescore_table(d):
+    by_id = {case["instance"]:case for case in d["cases"]}
+    rows = []
+    for review in d["rescores"]:
+        case = by_id[review["instance"]]
+        for source in review["sources"]:
+            arm, role = source["arm"], source["role"]
+            system = arm if role=="active" else {"A":"A+","B":"C"}[arm]
+            key = arm+"-"+role
+            check = review["environment_checks"][key]
+            disposition = {"residual_fixture_ca_trust":"缺少夹具 CA 信任","session_ca_unverified":"Session CA 未验证",
+                           "environment_verified":"环境合格","environment_unverified":"环境缺证"}[check["disposition"]]
+            tests = []
+            for group in ("FAIL_TO_PASS","PASS_TO_PASS"):
+                count = check.get("test_counts",{}).get(group)
+                tests.append(f"{count['passed']}/{count['passed']+count['failed']}" if count else "—")
+            jobs = []
+            for kind in ("score","relay"):
+                usage = review["job_usage"].get(kind)
+                jobs.append(f"[{usage['run']}](https://github.com/CY-999/CodingHarness/actions/runs/{usage['run']}) / {usage['minutes']}"
+                            if usage else "—")
+            primary = case.get("primary_rescore_runs",{}).get(system) == review["score_run"]
+            rows.append([case["instance"],review["attempt"],system,source["patch_sha256"][:12],case["original_outcomes"][system],
+                         review["outcomes"][key]," · ".join(tests),disposition,"补齐原判" if primary else "敏感性",*jobs])
+    return table(["实例","轮次","口径","补丁 SHA","原判","本轮官方判定","目标 · 回归通过数",
+                  "环境核验","用途","评分作业 / 分钟","传递作业 / 分钟"],rows)
 
 
 if __name__=="__main__":
