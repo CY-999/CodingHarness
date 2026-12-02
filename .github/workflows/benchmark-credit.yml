@@ -1,0 +1,55 @@
+name: Check benchmark credit
+run-name: benchmark-credit/${{ inputs.expected_sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha: {description: Reviewed main commit, type: string, required: true}
+permissions:
+  contents: read
+jobs:
+  balance:
+    if: >-
+      github.repository == 'CY-999/CodingHarness' && github.repository_id == '1478942632' &&
+      github.actor == 'CY-999' && github.triggering_actor == 'CY-999' &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/main' && github.sha == inputs.expected_sha &&
+      !github.event.repository.private && !github.event.repository.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - name: Read provider credit
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          umask 077
+          python3 -I - <<'PY'
+          from decimal import Decimal
+          import http.client, json, os
+          from pathlib import Path
+          conn = http.client.HTTPSConnection("api.deepseek.com", timeout=20)
+          try:
+              conn.request("GET", "/user/balance", headers={"Authorization":"Bearer "+os.environ.pop("DEEPSEEK_API_KEY")})
+              res = conn.getresponse()
+              if res.status != 200:
+                  raise SystemExit(f"Balance endpoint returned HTTP {res.status}")
+              body = json.loads(res.read(65536))
+          finally:
+              conn.close()
+          cny, = [Decimal(r["total_balance"]) for r in body["balance_infos"] if r["currency"] == "CNY"]
+          if not cny.is_finite() or type(body["is_available"]) is not bool:
+              raise ValueError("Unsupported balance response")
+          out = Path(os.environ["RUNNER_TEMP"])/"credit"
+          out.mkdir(mode=0o700)
+          (out/"credit.json").write_text(json.dumps({"available_cny":str(cny),"provider_available":body["is_available"],
+              "run":int(os.environ["GITHUB_RUN_ID"]),"sha":os.environ["GITHUB_SHA"]}))
+          PY
+      - name: Encrypt balance receipt
+        run: python3 -m scripts.study_archive seal inference-evidence "$RUNNER_TEMP/credit" "$RUNNER_TEMP/sealed-credit"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: credit-receipt
+          path: ${{ runner.temp }}/sealed-credit/
+          if-no-files-found: error
+          retention-days: 1
