@@ -193,7 +193,7 @@ class CheckpointManager:
             return {self._clean(k): self._clean(v) for k, v in item.items()}
         return item
 
-    def _write(self, state):
+    def _write(self, state, *, replacing_workspace=False):
         # Never advance an in-memory state on a failed disk commit.
         revision = self._state["revision"]
         state = self._clean(deepcopy(state))
@@ -202,12 +202,26 @@ class CheckpointManager:
         with _locked(self.path):
             if self.path.exists():
                 disk = _read(self.path)
-                if disk["identity"] != state["identity"] or disk["revision"] != revision:
+                expected = self._state["identity"] if replacing_workspace else state["identity"]
+                if disk["identity"] != expected or disk["revision"] != revision:
                     raise CheckpointError("Checkpoint exists or controller is stale")
             elif revision:
                 raise CheckpointError("Checkpoint disappeared")
             _atomic(self.path, record)
         self._state = state
+
+    def replace_workspace(self, old, new, stamp):
+        """Bind the single rebuilt container to the pending action and its last complete candidate."""
+        state = self._open()
+        candidate = state.get("candidate") or {}
+        if (state["identity"]["workspace_id"] != old or not state["pending_action"]
+                or state.get("workspace_recovery") or old == new or not re.fullmatch(r"[0-9a-f]{64}",new)
+                or candidate.get("reason") != "completed_boundary" or candidate.get("workspace_stamp") != stamp):
+            raise CheckpointError("Cannot authenticate replacement workspace")
+        state["workspace_recovery"] = {"previous_container":old, "container":new, "action_id":state["pending_action"],
+                                       "workspace_stamp":stamp}
+        state["identity"]["workspace_id"] = new
+        self._write(state,replacing_workspace=True)
 
     def _open(self) -> dict:
         if self._state["termination"]:

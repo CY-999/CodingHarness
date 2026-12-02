@@ -43,10 +43,11 @@ def api(path, **kwargs):
 
 def lookup(run_id, workflow=WORKFLOW):
     run = json.loads(api(f"actions/runs/{run_id}", stdout=subprocess.PIPE).stdout)
-    if (str(run["id"]) != run_id or run["repository"]["full_name"] != REPO or not run["repository"]["private"]
+    if (str(run["id"]) != run_id or run["repository"]["full_name"] != REPO
             or run["head_repository"]["full_name"] != REPO or run["path"] != workflow
+            or run["actor"]["login"].lower() != REPO.split("/")[0].lower()
             or run["event"] != "workflow_dispatch" or run["head_branch"] != "main" or run["run_attempt"] != 1):
-        raise ValueError("Expected a first-attempt manual runtime check on private main")
+        raise ValueError("Expected an owner-dispatched first attempt on the original repository main")
     return run
 
 
@@ -112,7 +113,8 @@ def collect(run, root=ROOT / "artifacts", *, source_id=None, study=False):
     workflow = GRADE_WORKFLOW if source_id is not None else WORKFLOW
     if study:
         workflow = {"candidate":".github/workflows/context-candidate.yml","requests-regrade":".github/workflows/context-rescore.yml",
-                    "adaptive":".github/workflows/adaptive-study.yml"}.get(study, ".github/workflows/context-study.yml")
+                    "adaptive":".github/workflows/adaptive-study.yml","decision":".github/workflows/decision-study.yml",
+                    "terminal":".github/workflows/terminal-candidates.yml"}.get(study, ".github/workflows/context-study.yml")
         if source_id is not None or run["path"] != workflow:
             raise ValueError("Unexpected study archive source")
     identity = {"repo": REPO, "run_id": rid, "workflow": workflow, "head_sha": run["head_sha"], "attempt": 1}
@@ -178,10 +180,11 @@ def collect(run, root=ROOT / "artifacts", *, source_id=None, study=False):
         names = {a["name"] for a in artifacts}
         allowed = {"evaluation"} if source_id is not None else NAMES
         if study:
-            allowed = {"candidate":{"candidate-prediction", "evaluation"}, "requests-regrade":{"evaluation"}}.get(
+            allowed = {"candidate":{"candidate-prediction", "evaluation"}, "requests-regrade":{"evaluation"},
+                       "terminal":{"evaluation"}}.get(
                 study, {"inference-evidence", "prediction", "evaluation"})
         skipped_by_gate = False
-        if study == "adaptive" and not names:
+        if study in ("adaptive","decision") and not names:
             jobs = json.loads((folder / "github-jobs.json").read_bytes())["jobs"]
             skipped_by_gate = ({j["name"] for j in jobs} == {"inference","evaluation"}
                                and all(j["conclusion"] == "skipped" and not j["runner_id"] for j in jobs))
@@ -197,8 +200,18 @@ def collect(run, root=ROOT / "artifacts", *, source_id=None, study=False):
             expected = entry.get("digest")
             if expected and not re.fullmatch("sha256:[0-9a-f]{64}", expected):
                 raise ValueError("Unexpected artifact digest format")
-            download(entry["name"] + ".zip", f"actions/artifacts/{int(entry['id'])}/zip",
+            sealed = study in ("decision","terminal") or (study=="adaptive" and run["head_sha"] not in {
+                "12d3de2cae89be7a07e1b18a824f8fac30482ea1","53448de6044a74978b1b69f548131125de588d0a",
+                "53aa8e6947e39ff2ac06fd87d2691929b747074c"})
+            wire = ("sealed-" if sealed else "") + entry["name"] + ".zip"
+            if sealed and not expected:
+                raise ValueError("Sealed evidence missing remote artifact digest")
+            download(wire, f"actions/artifacts/{int(entry['id'])}/zip",
                      expected=expected.split(":")[1] if expected else None)
+            if sealed:
+                from scripts.study_archive import local_archive
+                clear = local_archive(folder/wire,entry["name"])
+                download(entry["name"]+".zip",None,data=clear,expected=hashlib.sha256(clear).hexdigest())
         if source_id is not None:
             result = grade_comparison(folder, source_id, run["conclusion"])
             download("grade-comparison.json", None, data=json.dumps(result, indent=2).encode())

@@ -286,11 +286,11 @@ def diagnostics(folder, instance):
             "official_test_counts":test_counts, "official_flags":flags}
 
 
-def analyze(folder, row):
+def analyze(folder, row, *, job_limits=None, model_job="inference"):
     jobs = read(folder/"github-jobs.json")["jobs"]
     run = read(folder/"github-run.json")
     audit = row.get("wave") == "candidate"
-    elapsed, minutes, held_min = budget_minutes(jobs, SCORE_ONLY.get(row.get("wave"),(WORKFLOW,JOB_LIMITS))[1])
+    elapsed, minutes, held_min = budget_minutes(jobs, job_limits or SCORE_ONLY.get(row.get("wave"),(WORKFLOW,JOB_LIMITS))[1])
     inf = folder/"inference-evidence.zip"
     status = json.loads(zip_text(inf, "status.json") or "{}")
     pred = json.loads(zip_text(folder/("candidate-prediction.zip" if audit else "prediction.zip"), "prediction.jsonl") or "{}")
@@ -301,7 +301,7 @@ def analyze(folder, row):
     reservations = {e["call"]:e for e in logs if e["event"] == "reserved"}
     settled = [e for e in logs if e["event"] == "settled"]
     unpaired = set(reservations) - {e["call"] for e in settled}
-    step = next((s for j in jobs if j["name"] == "inference" for s in j.get("steps", [])
+    step = next((s for j in jobs if j["name"] == model_job for s in j.get("steps", [])
                  if s["name"] == "Run context agent"), {})
     no_model_step = step.get("conclusion") == "skipped" or row.get("wave") in SCORE_ONLY
     if row.get("wave") in SCORE_ONLY and (logs or status):

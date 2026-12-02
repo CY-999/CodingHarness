@@ -1,0 +1,102 @@
+name: Grade registered terminal snapshot
+run-name: decision/${{ inputs.ticket }}/${{ inputs.policy }}/${{ inputs.instance }}
+on:
+  workflow_dispatch:
+    inputs:
+      wave:
+        type: choice
+        options: [candidate]
+        required: true
+      policy:
+        type: choice
+        options: [preserved-candidate]
+        required: true
+      instance:
+        type: string
+        required: true
+      ticket:
+        type: string
+        required: true
+      expected_sha:
+        type: string
+        required: true
+      source_run:
+        type: string
+        required: true
+      candidate_sha256:
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: decision-${{ inputs.ticket }}
+  cancel-in-progress: false
+jobs:
+  evaluation:
+    if: >-
+      github.repository == 'CY-999/CodingHarness' && github.actor == 'CY-999' &&
+      github.triggering_actor == 'CY-999' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && github.sha == inputs.expected_sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      CONTEXT_STUDY: 'true'
+      INSTANCE: ${{ inputs.instance }}
+      SOURCE_RUN: ${{ inputs.source_run }}
+      CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11.9'
+      - name: Verify registered dispatch
+        env:
+          WAVE: ${{ inputs.wave }}
+          POLICY: ${{ inputs.policy }}
+          TICKET: ${{ inputs.ticket }}
+        run: |
+          python -m scripts.decision_study check-input "$WAVE" "$INSTANCE" "$POLICY" "$TICKET" 0 \
+            --source-run "$SOURCE_RUN" --candidate-sha256 "$CANDIDATE_SHA256"
+      - name: Fetch registered source artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ && "$CANDIDATE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          umask 077
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" > "$RUNNER_TEMP/source-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/artifacts?per_page=100" > "$RUNNER_TEMP/source-artifacts.json"
+          id=$(python -m scripts.terminal_candidates source "$SOURCE_RUN" "$INSTANCE" "$CANDIDATE_SHA256" \
+            "$RUNNER_TEMP/source-run.json" "$RUNNER_TEMP/source-artifacts.json")
+          [[ "$id" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/source-evidence.zip"
+      - name: Export frozen bytes
+        run: |
+          umask 077
+          python -m scripts.terminal_candidates export "$SOURCE_RUN" "$INSTANCE" "$CANDIDATE_SHA256" \
+            "$RUNNER_TEMP/source-evidence.zip" "$RUNNER_TEMP/candidate/prediction.jsonl"
+      - name: Grade in a fresh isolated environment
+        id: grade
+        run: |
+          umask 077
+          stage="$RUNNER_TEMP/terminal-grade"
+          mkdir -p "$stage/logs"
+          rc=0
+          bash scripts/evaluate.sh "$INSTANCE" "$RUNNER_TEMP/candidate/prediction.jsonl" > "$stage/grade-console.log" 2>&1 || rc=$?
+          python -m scripts.terminal_candidates audit "$SOURCE_RUN" "$INSTANCE" "$CANDIDATE_SHA256" "$GITHUB_RUN_ID" \
+            >> "$stage/grade-console.log" 2>&1 || rc=1
+          [[ ! -d evidence ]] || mv evidence "$stage/evidence"
+          [[ ! -d logs/run_evaluation ]] || mv logs/run_evaluation "$stage/logs/"
+          exit "$rc"
+      - name: Seal independent grading evidence
+        if: ${{ always() && steps.grade.outcome != 'skipped' }}
+        run: python -m scripts.study_archive seal evaluation "$RUNNER_TEMP/terminal-grade" "$RUNNER_TEMP/sealed-evaluation"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ always() && steps.grade.outcome != 'skipped' }}
+        with:
+          name: evaluation
+          path: ${{ runner.temp }}/sealed-evaluation/
+          if-no-files-found: error
+          retention-days: 3

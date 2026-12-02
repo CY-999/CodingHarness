@@ -1,0 +1,136 @@
+{
+  "baseline_revision": "adfa8af68a5cdba80d3860bb6e9a3435d3338051",
+  "model": "deepseek-flash",
+  "api_budget_cny": "5.00",
+  "runner_minutes": 150,
+  "historical_full": {
+    "scikit-learn__scikit-learn-14087": 46681090561,
+    "mwaskom__seaborn-2848": 46676717299,
+    "pallets__flask-5063": 46639829766,
+    "sympy__sympy-19254": 46685585874,
+    "django__django-16379": 46683589856
+  },
+  "selection": {
+    "primary": "actively submitted official resolution",
+    "min_cost_or_calls_reduction": "0.10",
+    "max_other_increase": "0.15",
+    "efficiency_metrics": [
+      "model_calls",
+      "tool_calls",
+      "cny"
+    ],
+    "gain_efficiency_basis": "per resolved task for strictly more resolutions, total otherwise",
+    "minimum_observed_trigger": 1,
+    "validation_seed": 20261203,
+    "holdout_sha256": "7ab1d1f8ba01089cbdab8a393a425bf7af5034034d81614ab06d4b78f5443c8b"
+  },
+  "waves": {
+    "candidate": {
+      "requires": [],
+      "cells": [
+        {
+          "instance": "mwaskom__seaborn-2848",
+          "policy": "preserved-candidate",
+          "source_run": 46672588787,
+          "candidate_sha256": "33cf38cf413f16413c96399b1ee096f19d28dc667535aeac88f12ca32cbd87a6"
+        },
+        {
+          "instance": "pallets__flask-5063",
+          "policy": "preserved-candidate",
+          "source_run": 46672608188,
+          "candidate_sha256": "4a78f120a55d3de0be041f9752d00dd0f7a19822094abe31be850d234593cbf9"
+        },
+        {
+          "instance": "sympy__sympy-13146",
+          "policy": "preserved-candidate",
+          "source_run": 46673601905,
+          "candidate_sha256": "1cd834293e7d2c506e2a56918f1c7007365dc89ad09edcdc6e67b6fab28bfab0"
+        },
+        {
+          "instance": "sympy__sympy-13146",
+          "policy": "preserved-candidate",
+          "source_run": 46675354476,
+          "candidate_sha256": "cbb6cc3fdbc003bfeb48b61346ef92650eac25e54373f59306b5a1e13ebaf452"
+        },
+        {
+          "instance": "mwaskom__seaborn-2848",
+          "policy": "preserved-candidate",
+          "source_run": 46676733582,
+          "candidate_sha256": "b5e2b5f798027b585deb9b46807a854a6eb77cc3cf127b9aa6e624568da13836"
+        },
+        {
+          "instance": "sympy__sympy-13146",
+          "policy": "preserved-candidate",
+          "source_run": 46678215585,
+          "candidate_sha256": "e46e90892aed76cc73ee333ceb35b5aa74b2b58e1d82913e68f9683458fb0538"
+        },
+        {
+          "instance": "sympy__sympy-19254",
+          "policy": "preserved-candidate",
+          "source_run": 46685095743,
+          "candidate_sha256": "f4819097cd378481d3b769c436a56311993fd5870ddb827fba6ab9c80411a8aa"
+        },
+        {
+          "instance": "sympy__sympy-19254",
+          "policy": "preserved-candidate",
+          "source_run": 46685568498,
+          "candidate_sha256": "86e41abe8e31aeb68a28d8d659f0a53c02301ff3e022120a68fcbf0bfb1af04e"
+        },
+        {
+          "instance": "sphinx-doc__sphinx-10325",
+          "policy": "preserved-candidate",
+          "source_run": 46686376255,
+          "candidate_sha256": "cd732cd78e3272caa5c0a9dd25a145a8b828d3997ad4d520078615f8a009cbce"
+        },
+        {
+          "instance": "sphinx-doc__sphinx-10325",
+          "policy": "preserved-candidate",
+          "source_run": 46687309773,
+          "candidate_sha256": "24802d086321f88038207d359a701b678279abd55052f95f8026623ed21d5dbf"
+        }
+      ]
+    },
+    "discovery": {
+      "requires": [
+        "candidate"
+      ],
+      "cells": [
+        {
+          "instance": "scikit-learn__scikit-learn-14087",
+          "policy": "execution-recovery"
+        },
+        {
+          "instance": "scikit-learn__scikit-learn-14087",
+          "policy": "decision-recovery"
+        },
+        {
+          "instance": "mwaskom__seaborn-2848",
+          "policy": "execution-recovery"
+        },
+        {
+          "instance": "mwaskom__seaborn-2848",
+          "policy": "decision-recovery"
+        },
+        {
+          "instance": "pallets__flask-5063",
+          "policy": "decision-recovery"
+        },
+        {
+          "instance": "sympy__sympy-19254",
+          "policy": "decision-recovery"
+        },
+        {
+          "instance": "django__django-16379",
+          "policy": "decision-recovery"
+        }
+      ]
+    },
+    "validation": {
+      "enabled": false,
+      "requires": [
+        "discovery"
+      ],
+      "cells": []
+    }
+  }
+}
