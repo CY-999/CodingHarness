@@ -1,0 +1,57 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="502" viewBox="0 0 1080 502" role="img" aria-labelledby="title description" font-family="Arial, Helvetica, sans-serif">
+  <title id="title">Execution and patch delivery</title>
+  <desc id="description">The mini-SWE-agent loop calls DeepSeek under a request budget, executes tools in offline Docker, and delivers an active or verified terminal patch to independent SWE-bench grading.</desc>
+  <rect x="0" y="0" width="1080" height="502" fill="white" stroke="none" rx="0" />
+  <text x="32" y="48" font-size="34" font-weight="700" text-anchor="start" fill="#24363e">Execution and patch delivery</text>
+  <text x="33" y="81" font-size="18" font-weight="400" text-anchor="start" fill="#495d65">Model-generated commands run in Docker. A separate checkout and process grade the selected prediction.</text>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#495d65" />
+    </marker>
+  </defs>
+  <rect x="32" y="112" width="721" height="323" fill="#f9fbfa" stroke="#d7e0e2" rx="7" />
+  <rect x="793" y="112" width="255" height="323" fill="#f8fafb" stroke="#d7e0e2" rx="7" />
+  <text x="49" y="142" font-size="20" font-weight="700" text-anchor="start" fill="#24363e">Inference controller</text>
+  <text x="809" y="142" font-size="20" font-weight="700" text-anchor="start" fill="#24363e">Independent scoring</text>
+  <text x="809" y="166" font-size="15" font-weight="400" text-anchor="start" fill="#495d65">Separate environment</text>
+  <text x="148" y="172" font-size="15" font-weight="400" text-anchor="middle" fill="#495d65">Issue and base commit</text>
+  <path d="M148 177 V196" fill="none" stroke="#495d65" stroke-width="1.6" marker-end="url(#arrow)" />
+  <rect x="50" y="199" width="196" height="61" fill="#eef5f3" stroke="#b5c6c7" rx="5" />
+  <text x="148.0" y="224" font-size="17" font-weight="700" text-anchor="middle" fill="#24363e">mini-SWE-agent loop</text>
+  <text x="148.0" y="245" font-size="14" font-weight="400" text-anchor="middle" fill="#495d65">Full context and tool actions</text>
+  <rect x="283" y="199" width="186" height="61" fill="#eef5f3" stroke="#b5c6c7" rx="5" />
+  <text x="376.0" y="224" font-size="17" font-weight="700" text-anchor="middle" fill="#24363e">Request budget</text>
+  <text x="376.0" y="245" font-size="14" font-weight="400" text-anchor="middle" fill="#495d65">Reserve, then settle usage</text>
+  <rect x="504" y="199" width="230" height="61" fill="#eef5f3" stroke="#b5c6c7" rx="5" />
+  <text x="619.0" y="224" font-size="17" font-weight="700" text-anchor="middle" fill="#24363e">Model interface</text>
+  <text x="619.0" y="245" font-size="14" font-weight="400" text-anchor="middle" fill="#495d65">DeepSeek API and usage</text>
+  <path d="M249 224 H280" fill="none" stroke="#495d65" stroke-width="1.6" marker-end="url(#arrow)" marker-start="url(#arrow)" />
+  <path d="M472 224 H501" fill="none" stroke="#495d65" stroke-width="1.6" marker-end="url(#arrow)" marker-start="url(#arrow)" />
+  <rect x="50" y="327" width="196" height="61" fill="#eef5f3" stroke="#b5c6c7" rx="5" />
+  <text x="148.0" y="352" font-size="17" font-weight="700" text-anchor="middle" fill="#24363e">Docker workspace</text>
+  <text x="148.0" y="373" font-size="14" font-weight="400" text-anchor="middle" fill="#495d65">Offline command execution</text>
+  <path d="M148 263 V324" fill="none" stroke="#495d65" stroke-width="1.6" marker-end="url(#arrow)" marker-start="url(#arrow)" />
+  <rect x="274" y="327" width="204" height="61" fill="#eef5f3" stroke="#b5c6c7" rx="5" />
+  <text x="376.0" y="352" font-size="17" font-weight="700" text-anchor="middle" fill="#24363e">Workspace checkpoint</text>
+  <text x="376.0" y="373" font-size="14" font-weight="400" text-anchor="middle" fill="#495d65">Capture and action receipt</text>
+  <path d="M249 358 H271" fill="none" stroke="#495d65" stroke-width="1.6" marker-end="url(#arrow)" />
+  <rect x="504" y="327" width="230" height="61" fill="#eef5f3" stroke="#b5c6c7" rx="5" />
+  <text x="619.0" y="352" font-size="17" font-weight="700" text-anchor="middle" fill="#24363e">Patch delivery</text>
+  <text x="619.0" y="373" font-size="14" font-weight="400" text-anchor="middle" fill="#495d65">Active or SHA-checked fallback</text>
+  <path d="M481 358 H501" fill="none" stroke="#495d65" stroke-width="1.6" marker-end="url(#arrow)" />
+  <path d="M249 248 H264 V292 H619 V324" fill="none" stroke="#495d65" stroke-width="1.6" marker-end="url(#arrow)" />
+  <text x="445" y="284" font-size="15" font-weight="400" text-anchor="middle" fill="#495d65">Active submission</text>
+  <text x="375" y="410" font-size="14" font-weight="400" text-anchor="middle" fill="#495d65">Terminal workspace state</text>
+  <rect x="809" y="327" width="223" height="61" fill="#f1f4f7" stroke="#b5c6c7" rx="5" />
+  <text x="920.5" y="352" font-size="17" font-weight="700" text-anchor="middle" fill="#24363e">SWE-bench 5.0.2</text>
+  <text x="920.5" y="373" font-size="14" font-weight="400" text-anchor="middle" fill="#495d65">Fresh evaluation container</text>
+  <path d="M737 358 H806" fill="none" stroke="#495d65" stroke-width="1.6" marker-end="url(#arrow)" />
+  <text x="772" y="344" font-size="15" font-weight="400" text-anchor="middle" fill="#495d65">Patch</text>
+  <rect x="809" y="199" width="223" height="61" fill="#f1f4f7" stroke="#b5c6c7" rx="5" />
+  <text x="920.5" y="224" font-size="17" font-weight="700" text-anchor="middle" fill="#24363e">Official verdict</text>
+  <text x="920.5" y="245" font-size="14" font-weight="400" text-anchor="middle" fill="#495d65">Resolved or unresolved</text>
+  <path d="M921 324 V263" fill="none" stroke="#495d65" stroke-width="1.6" marker-end="url(#arrow)" />
+  <text x="920" y="410" font-size="14" font-weight="400" text-anchor="middle" fill="#495d65">No model key or return path.</text>
+  <text x="33" y="474" font-size="16" font-weight="400" text-anchor="start" fill="#495d65">Fallback requires a completed action and a verified terminal capture. Active delivery retains the model's original patch.</text>
+</svg>

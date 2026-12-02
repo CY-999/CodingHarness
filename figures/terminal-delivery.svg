@@ -1,0 +1,40 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="371" viewBox="0 0 1080 371" role="img" aria-labelledby="title description" font-family="Arial, Helvetica, sans-serif">
+  <title id="title">Terminal patch delivery</title>
+  <desc id="description">Source: experiments/benchmark-results.json, per-run delivery receipts and primary per-case outcomes. Each square represents one newly delivered terminal prediction.</desc>
+  <rect x="0" y="0" width="1080" height="371" fill="white" stroke="none" rx="0" />
+  <text x="32" y="48" font-size="34" font-weight="700" text-anchor="start" fill="#24363e">Terminal patch delivery</text>
+  <text x="33" y="81" font-size="18" font-weight="400" text-anchor="start" fill="#495d65">Zero additional model calls · original trajectories and predictions reused.</text>
+  <rect x="33" y="109" width="15" height="15" fill="#38746c" stroke="none" rx="0" />
+  <text x="56" y="122" font-size="15" font-weight="400" text-anchor="start" fill="#495d65">Newly resolved</text>
+  <rect x="235" y="109" width="15" height="15" fill="#d7e2e5" stroke="none" rx="0" />
+  <text x="258" y="122" font-size="15" font-weight="400" text-anchor="start" fill="#495d65">Delivered, unresolved</text>
+  <text x="336" y="166" font-size="16" font-weight="400" text-anchor="start" fill="#495d65">One square per additional prediction</text>
+  <text x="33" y="207" font-size="20" font-weight="700" text-anchor="start" fill="#24363e">A → A+</text>
+  <text x="123" y="207" font-size="18" font-weight="400" text-anchor="start" fill="#24363e">Baseline</text>
+  <rect x="336" y="184" width="32" height="32" fill="#38746c" stroke="none" rx="3" />
+  <rect x="376" y="184" width="32" height="32" fill="#38746c" stroke="none" rx="3" />
+  <rect x="416" y="184" width="32" height="32" fill="#d7e2e5" stroke="none" rx="3" />
+  <rect x="456" y="184" width="32" height="32" fill="#d7e2e5" stroke="none" rx="3" />
+  <rect x="496" y="184" width="32" height="32" fill="#d7e2e5" stroke="none" rx="3" />
+  <rect x="536" y="184" width="32" height="32" fill="#d7e2e5" stroke="none" rx="3" />
+  <rect x="576" y="184" width="32" height="32" fill="#d7e2e5" stroke="none" rx="3" />
+  <text x="772" y="200" font-size="18" font-weight="700" text-anchor="start" fill="#24363e">7 delivered   /   2 newly resolved</text>
+  <text x="772" y="223" font-size="15" font-weight="400" text-anchor="start" fill="#495d65">Empty predictions: 13 → 6</text>
+  <text x="33" y="275" font-size="20" font-weight="700" text-anchor="start" fill="#24363e">B → C</text>
+  <text x="123" y="275" font-size="18" font-weight="400" text-anchor="start" fill="#24363e">Reliable Runtime</text>
+  <rect x="336" y="252" width="32" height="32" fill="#38746c" stroke="none" rx="3" />
+  <rect x="376" y="252" width="32" height="32" fill="#38746c" stroke="none" rx="3" />
+  <rect x="416" y="252" width="32" height="32" fill="#d7e2e5" stroke="none" rx="3" />
+  <rect x="456" y="252" width="32" height="32" fill="#d7e2e5" stroke="none" rx="3" />
+  <rect x="496" y="252" width="32" height="32" fill="#d7e2e5" stroke="none" rx="3" />
+  <rect x="536" y="252" width="32" height="32" fill="#d7e2e5" stroke="none" rx="3" />
+  <rect x="576" y="252" width="32" height="32" fill="#d7e2e5" stroke="none" rx="3" />
+  <rect x="616" y="252" width="32" height="32" fill="#d7e2e5" stroke="none" rx="3" />
+  <rect x="656" y="252" width="32" height="32" fill="#d7e2e5" stroke="none" rx="3" />
+  <rect x="696" y="252" width="32" height="32" fill="#d7e2e5" stroke="none" rx="3" />
+  <text x="772" y="268" font-size="18" font-weight="700" text-anchor="start" fill="#24363e">10 delivered   /   2 newly resolved</text>
+  <text x="772" y="291" font-size="15" font-weight="400" text-anchor="start" fill="#495d65">Empty predictions: 21 → 11</text>
+  <line x1="32" y1="320" x2="1048" y2="320" stroke="#d7e0e2" stroke-width="1" />
+  <text x="33" y="352" font-size="17" font-weight="400" text-anchor="start" fill="#495d65">Both methods recovered the same 2 cases: django__django-11910, django__django-16910.</text>
+</svg>

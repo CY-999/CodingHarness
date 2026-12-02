@@ -1,8 +1,8 @@
-# 自适应上下文逐题计量
+# Adaptive Context Policies by Instance
 
-train 中的 Full 和 Mask 来自冻结历史。validation 三臂均独立运行。ablation、iteration 和 confirm 分列。费用按分项用量与服务端时段估算，时间单位为秒。低收益代理计命令与渲染反馈都相同、期间未识别到可能写入的重复。改写命令、换行范围、变动时间戳及以不同命令执行同一测试会漏计。写入识别也可能漏判，完全相同的重测仍可能承担确认作用。
+开发集的 Full 与 Mask 对照来自已冻结的轨迹，独立验证集的三种策略分别推理。下表另列消融、就绪提示及复验结果。费用按缓存命中输入、未命中输入和输出的实际用量及请求时段核算。时间单位为秒。低收益操作的代理指标统计命令和可见反馈均相同、期间未识别出写入的重复动作。改变命令、读取范围或输出时间戳都会影响计数，原样重测也可能提供有效的验证证据。
 
-## train
+## Development Cohort
 
 | 实例 | 策略 | 官方结果 | 终止 | 请求 | 工具 | 低收益代理 | 输入 / 输出 | 未命中输入 | 峰值输入 | 时段费用 ¥ | 统一低峰 ¥ | 端到端秒 | 相对规范视图首次改变工具观测的请求 | 空提交保全字节 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -25,28 +25,28 @@ train 中的 Full 和 Mask 来自冻结历史。validation 三臂均独立运行
 | sympy__sympy-13146 | mask | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46641712786) | LimitsExceeded | 50 | 50 | 0 | 495177 / 13815 | 242761 | 17455 | 0.30307 | 0.30307 | 370 | 12 | 537 |
 | sympy__sympy-13146 | verified-evidence | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46673601905) | LimitsExceeded | 50 | 49 | 0 | 656697 / 12623 | 19514 | 26797 | 0.08275 | 0.08275 | 352 | 6 | 836 |
 
-## ablation
+## Mechanism Ablation
 
 | 实例 | 策略 | 官方结果 | 终止 | 请求 | 工具 | 低收益代理 | 输入 / 输出 | 未命中输入 | 峰值输入 | 时段费用 ¥ | 统一低峰 ¥ | 端到端秒 | 相对规范视图首次改变工具观测的请求 | 空提交保全字节 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | sphinx-doc__sphinx-8273 | stable-evidence | [unresolved](https://github.com/CY-999/PatchLedger/actions/runs/46675333148) | Submitted | 13 | 13 | 0 | 57266 / 1647 | 4402 | 6801 | 0.01205 | 0.01205 | 248 | 2 | — |
 | sympy__sympy-13146 | stable-evidence | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46675354476) | LimitsExceeded | 50 | 50 | 0 | 750140 / 14829 | 16317 | 27560 | 0.09031 | 0.09031 | 352 | 6 | 675 |
 
-## iteration
+## Readiness Signals
 
 | 实例 | 策略 | 官方结果 | 终止 | 请求 | 工具 | 低收益代理 | 输入 / 输出 | 未命中输入 | 峰值输入 | 时段费用 ¥ | 统一低峰 ¥ | 端到端秒 | 相对规范视图首次改变工具观测的请求 | 空提交保全字节 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | sphinx-doc__sphinx-8273 | readiness-evidence | [unresolved](https://github.com/CY-999/PatchLedger/actions/runs/46678199756) | Submitted | 18 | 18 | 0 | 108431 / 2660 | 6799 | 10391 | 0.01947 | 0.01947 | 241 | 2 | — |
 | sympy__sympy-13146 | readiness-evidence | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46678215585) | LimitsExceeded | 50 | 50 | 0 | 539756 / 9254 | 14701 | 20585 | 0.06222 | 0.06222 | 344 | 10 | 467 |
 
-## confirm
+## Replication
 
 | 实例 | 策略 | 官方结果 | 终止 | 请求 | 工具 | 低收益代理 | 输入 / 输出 | 未命中输入 | 峰值输入 | 时段费用 ¥ | 统一低峰 ¥ | 端到端秒 | 相对规范视图首次改变工具观测的请求 | 空提交保全字节 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | mwaskom__seaborn-2848 | full | [resolved](https://github.com/CY-999/PatchLedger/actions/runs/46676717299) | Submitted | 30 | 30 | 0 | 306366 / 5527 | 11966 | 16863 | 0.03996 | 0.03996 | 367 | — | — |
 | mwaskom__seaborn-2848 | verified-evidence | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46676733582) | ToolTimeout | 25 | 25 | 0 | 217723 / 3684 | 10747 | 15405 | 0.02962 | 0.02962 | 362 | 4 | 867 |
 
-## validation
+## Independent Validation
 
 | 实例 | 策略 | 官方结果 | 终止 | 请求 | 工具 | 低收益代理 | 输入 / 输出 | 未命中输入 | 峰值输入 | 时段费用 ¥ | 统一低峰 ¥ | 端到端秒 | 相对规范视图首次改变工具观测的请求 | 空提交保全字节 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -69,7 +69,7 @@ train 中的 Full 和 Mask 来自冻结历史。validation 三臂均独立运行
 | sympy__sympy-19254 | mask | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46685095743) | LimitsExceeded | 50 | 53 | 1 | 630498 / 17923 | 206306 | 19126 | 0.28648 | 0.28648 | 338 | 13 | 676 |
 | sympy__sympy-19254 | verified-evidence | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46685568498) | LimitsExceeded | 50 | 54 | 0 | 1016958 / 30997 | 16766 | 40896 | 0.16076 | 0.16076 | 462 | 3 | 4676 |
 
-## 分组总量
+## Usage and Outcomes by Cohort
 
 | 批次 | 策略 | 完成 | 解决 | 可判 | 空提交 | 请求 | 工具 | 低收益代理 | 输入 | 输出 | 未命中 | 命中率 | 时段费用 ¥ | 统一低峰 ¥ | Runner 进位分 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -86,7 +86,7 @@ train 中的 Full 和 Mask 来自冻结历史。validation 三臂均独立运行
 
 统一低峰按每百万缓存命中输入 ¥0.02、未命中输入 ¥1、输出 ¥4 重算。共 42/42 次运行同时具备完整用量与已核定费率，其中 0 次的时段费用与统一低峰结果不同。配对表分别列出 cny 与 fixed_offpeak_cny。按同一价格重算仍保留各次运行实测的缓存命中差异。
 
-## 已发送上下文与后续本地验证
+## Request Prefixes and Subsequent Test Evidence
 
 | 批次 | 实例 | 策略 | 改写请求/全部 | 规范前缀保持/相邻 | 选后前缀保持/相邻 | 受影响前缀保持/受影响相邻 | 校验提示/可见工具反馈 | 后续有测试/提示 | 同范围后续测试/范围已知提示 | 正文曾变/可见失败反馈 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -133,18 +133,18 @@ train 中的 Full 和 Mask 来自冻结历史。validation 三臂均独立运行
 | validation | sphinx-doc__sphinx-10325 | full | 0/31 | 30/30 | 30/30 | — | 0/33 | — | — | 0/4 |
 | validation | sphinx-doc__sphinx-10325 | mask | 39/50 | 49/49 | 10/49 | 0/39 | 0/53 | — | — | — |
 
-前缀逐消息按实际请求序列化字节核验；受影响相邻指前后至少一个请求改写过工具反馈。每条工具反馈首次进入请求时计一次提示。后续测试须有本地 pytest 结果回执，包含模型看到提示后当轮发出的命令；多条提示可能共享一次后续测试。该时间关系不能证明提示促使重测。失败反馈含非零退出、失败测试或管道内失败，单纯追加校验提示仍计原反馈正文完整保留。原始工具流及模型可见正文分别保留于私有运行的 tools.jsonl 和 trajectory.json 中。
+前缀逐消息按实际请求序列化字节核验；受影响相邻指前后至少一个请求改写过工具反馈。每条工具反馈首次进入请求时计一次提示。后续测试须有本地 pytest 结果回执，包含模型看到提示后当轮发出的命令；多条提示可能对应同一次后续测试。该指标衡量提示与测试的时间顺序。失败反馈含非零退出、失败测试或管道内失败，单纯追加校验提示仍计原反馈正文完整保留。原始工具流及模型可见正文分别保留于私有运行的 tools.jsonl 和 trajectory.json 中。
 
-## 非空补丁就绪提示
+## Patch Readiness Signals
 
 | 批次 | 实例 | 已发送提示数 | 首见请求 | 后续 Runtime 回执 | pytest 启动失败轮次 | 有 pytest 用例结果轮次 | 同一补丁的仓库范围测试轮次 | 官方结果 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | iteration | sphinx-doc__sphinx-8273 | 1 | 7 | 13 | — | 13 | — | unresolved |
 | iteration | sympy__sympy-13146 | 1 | 18 | 19 | 19 | — | — | empty_patch |
 
-以首次含提示的实际请求为起点。严格计数要求明确仓库相对目标或 /testbed 内的目标、单动作及相邻批末相同的补丁 SHA。用例执行须在工具原始输出中有具体 pytest 节点结果或至少一次执行的会话统计。pytest 首阶段非零且输出仅为模块或命令不存在时单列启动失败。只有退出码或收集信息时执行状态未确认。原 Runtime 回执及其判定状态保留于 results.json。后续有测试能说明时序，不能单独说明提示改变了决策。
+以首次含提示的实际请求为起点。严格计数要求明确仓库相对目标或 /testbed 内的目标、单动作及相邻批末相同的补丁 SHA。用例执行须在工具原始输出中有具体 pytest 节点结果或至少一次执行的会话统计。pytest 首阶段非零且输出仅为模块或命令不存在时单列启动失败。只有退出码或收集信息时执行状态未确认。原 Runtime 回执及其判定状态保留于 results.json。提示后的测试记录用于核对动作时序。
 
-## 未解决及异常运行证据
+## Unresolved Instances and Abnormal Terminations
 
 | 批次 | 实例 | 运行 | 官方结果 | 轨迹核验 | 私有归档 |
 | --- | --- | --- | --- | --- | --- |
@@ -181,7 +181,7 @@ train 中的 Full 和 Mask 来自冻结历史。validation 三臂均独立运行
 
 逐步失败输出保留在对应运行的原始归档中。用量证据不足显示为 —，已知部分结算量保存在 results.json 的 settled_usage。
 
-## train 的 verified-evidence 减 full
+## Development Cohort (verified-evidence vs. full)
 
 | 指标 | 完整配对数 | 配对差总和 | 逐题差中位数 | 任意剔除一题后的总差范围 |
 | --- | --- | --- | --- | --- |
@@ -197,7 +197,7 @@ train 中的 Full 和 Mask 来自冻结历史。validation 三臂均独立运行
 | fixed_offpeak_cny | 6 | 0.0179 | -0.00178 | -0.00156 至 0.02487 |
 | workflow_seconds | 6 | -91 | -10.5 | -115 至 1 |
 
-## train 的 verified-evidence 减 mask
+## Development Cohort (verified-evidence vs. mask)
 
 | 指标 | 完整配对数 | 配对差总和 | 逐题差中位数 | 任意剔除一题后的总差范围 |
 | --- | --- | --- | --- | --- |
@@ -213,7 +213,7 @@ train 中的 Full 和 Mask 来自冻结历史。validation 三臂均独立运行
 | fixed_offpeak_cny | 6 | -0.36272 | -0.03353 | -0.43576 至 -0.1424 |
 | workflow_seconds | 6 | 150 | 13 | 34 至 168 |
 
-## validation 的 verified-evidence 减 full
+## Independent Validation (verified-evidence vs. full)
 
 | 指标 | 完整配对数 | 配对差总和 | 逐题差中位数 | 任意剔除一题后的总差范围 |
 | --- | --- | --- | --- | --- |
@@ -229,7 +229,7 @@ train 中的 Full 和 Mask 来自冻结历史。validation 三臂均独立运行
 | fixed_offpeak_cny | 6 | 0.24623 | 0.01754 | 0.11163 至 0.24573 |
 | workflow_seconds | 6 | 59 | 10.5 | -96 至 205 |
 
-## validation 的 verified-evidence 减 mask
+## Independent Validation (verified-evidence vs. mask)
 
 | 指标 | 完整配对数 | 配对差总和 | 逐题差中位数 | 任意剔除一题后的总差范围 |
 | --- | --- | --- | --- | --- |
@@ -245,7 +245,7 @@ train 中的 Full 和 Mask 来自冻结历史。validation 三臂均独立运行
 | fixed_offpeak_cny | 6 | -0.45029 | -0.06397 | -0.45444 至 -0.28404 |
 | workflow_seconds | 6 | 216 | 25.5 | 92 至 222 |
 
-## iteration 的 readiness-evidence 减 verified-evidence
+## Readiness Signals (readiness-evidence vs. verified-evidence)
 
 | 指标 | 完整配对数 | 配对差总和 | 逐题差中位数 | 任意剔除一题后的总差范围 |
 | --- | --- | --- | --- | --- |

@@ -1,8 +1,8 @@
-# 执行恢复与决策实验逐题指标
+# Execution Recovery and Decision Policies by Instance
 
 模型调用与 Token 取自已结算请求。费用按服务端用量及调用时段记录。所有已完成的配对均核对首请求、任务镜像、模型参数、预算、主动预测与官方评分。
 
-## 主动提交
+## Model Submissions
 
 | 来源 | 实例 | 策略 | 官方状态 | 终态 | 模型 / 工具 | 输入 / 输出 | 命中 / 未命中 | 峰值输入 | 时段费用 ¥ | 统一低峰 ¥ | 工作流秒 | 恢复 / 超时 | 决策提示 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -31,7 +31,7 @@
 | validation | sphinx-doc__sphinx-8713 | execution-recovery | [unscored](https://github.com/CY-999/PatchLedger/actions/runs/46823398036) | Submitted | 10 / 10 | 41263 / 1147 | 35712 / 5551 | 5832 | 0.02170648 | 0.01085324 | 116 | 0 / 0 | 0 |
 | validation | sphinx-doc__sphinx-8713 | full | [resolved](https://github.com/CY-999/PatchLedger/actions/runs/46823527341) | Submitted | 7 / 7 | 29919 / 971 | 25728 / 4191 | 6375 | 0.01717912 | 0.00858956 | 154 | 0 / 0 | 0 |
 
-## 独立候选验收
+## Independent Scoring of Terminal Candidates
 
 | 实例 | 原运行 | 候选 SHA-256 | 原主动结果 | 候选评分 | 评分异常 | Runner 分钟 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -48,7 +48,7 @@
 
 已获官方逐题评分的候选补丁 9 份，其中 4 份通过。这批补丁来自 5 个不同实例，至少一份候选通过的实例有 2 个。原主动提交成绩保持单列。
 
-## 配对筛选
+## Paired Policy Comparisons
 
 开发筛选使用预注册门槛。独立配对沿用同一尺度作描述性对照，逐题结果保留于上表。
 
@@ -61,17 +61,17 @@
 | validation | execution-recovery | Full | 5/6 | 2 | 0 | 91 | 117 | 0.26866668 | incomplete |
 | validation | execution-recovery | execution-recovery | 5/6 | 2 | 1 | 70 | 86 | 0.18021400 | incomplete |
 
-开发阶段选出候选，独立配对证据尚不完整。
+开发样本选出了执行恢复策略，独立验证中有实例缺少一臂的官方评分。
 
-已结算 29/29 个已派发运行，已核实用量对应 ¥0.77244880。逐作业计 106 分钟，含预留可用 ¥4.22755120、44 分钟。
+已结算 29/29 个已派发运行，已核实用量对应 ¥0.77244880。Runner 合计 106 分钟，按作业向上取整。
 
-## 尚缺证据
+## Missing Independent Scores
 
 | 批次 | 实例 | 策略 | 状态 |
 | --- | --- | --- | --- |
 | validation | sphinx-doc__sphinx-8713 | execution-recovery | dataset_native_abort_exit_134 |
 
-## 相同预测输入的补充比较
+## Comparison Using Identical Grading Inputs
 
 Sphinx 原运行 46823398036 模型步骤 22 秒，提交了预测。首次评分步骤 25 秒，数据准备进程以 134 退出。该运行独立成绩为 unscored。另一臂运行 46823527341 的官方成绩为 resolved。两次原始预测 JSONL 的完整字节、任务、评测修订、镜像和环境参数一致，评分端实际应用补丁 SHA-256 为 1a5c89100b4f7b663190377793aa33afc2d3a4725e5b2aa015335c7008909f2c。下面按相同输入归并评分。效率统计覆盖 12 次独立推理的实际账本。
 
@@ -80,7 +80,7 @@ Sphinx 原运行 46823398036 模型步骤 22 秒，提交了预测。首次评�
 | full | 6 | 3 | 98 | 124 | 0.28584580 | 23 |
 | execution-recovery | 6 | 3 | 80 | 96 | 0.20192048 | 22 |
 
-## 额外评分操作
+## Supplementary Grading Records
 
 | 批次 | 实例 | 状态 |
 | --- | --- | --- |

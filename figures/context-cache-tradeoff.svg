@@ -1,0 +1,47 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="408" viewBox="0 0 1080 408" role="img" aria-labelledby="title description" font-family="Arial, Helvetica, sans-serif">
+  <title id="title">Observation masking and cache reuse</title>
+  <desc id="description">Source: docs/context-tables.md, measured token and resource usage. Three zero-based comparisons of pooled input, input-weighted provider cache hit rate and actual API cost.</desc>
+  <rect x="0" y="0" width="1080" height="408" fill="white" stroke="none" rx="0" />
+  <text x="32" y="48" font-size="34" font-weight="700" text-anchor="start" fill="#24363e">Observation masking and cache reuse</text>
+  <text x="33" y="81" font-size="18" font-weight="400" text-anchor="start" fill="#495d65">Full context and observation masking on the same 10 development tasks. Bars show pooled usage.</text>
+  <rect x="33" y="108" width="15" height="15" fill="#38746c" stroke="none" rx="0" />
+  <text x="56" y="121" font-size="15" font-weight="400" text-anchor="start" fill="#495d65">Full context</text>
+  <rect x="195" y="108" width="15" height="15" fill="#647e93" stroke="none" rx="0" />
+  <text x="218" y="121" font-size="15" font-weight="400" text-anchor="start" fill="#495d65">Observation masking</text>
+  <text x="35" y="169" font-size="20" font-weight="700" text-anchor="start" fill="#24363e">Input tokens</text>
+  <line x1="35.0" y1="185" x2="35.0" y2="291" stroke="#d7e0e2" stroke-width="1" />
+  <text x="35.0" y="317" font-size="15" font-weight="400" text-anchor="middle" fill="#495d65">0</text>
+  <line x1="174.0" y1="185" x2="174.0" y2="291" stroke="#d7e0e2" stroke-width="1" />
+  <text x="174.0" y="317" font-size="15" font-weight="400" text-anchor="middle" fill="#495d65">1.5M</text>
+  <line x1="313.0" y1="185" x2="313.0" y2="291" stroke="#d7e0e2" stroke-width="1" />
+  <text x="313.0" y="317" font-size="15" font-weight="400" text-anchor="middle" fill="#495d65">3M</text>
+  <rect x="35" y="194" width="256.56249333333335" height="29" fill="#38746c" stroke="none" rx="0" />
+  <text x="283.56249333333335" y="215" font-size="17" font-weight="700" text-anchor="end" fill="white">2,768,660</text>
+  <rect x="35" y="246" width="182.94142133333335" height="29" fill="#647e93" stroke="none" rx="0" />
+  <text x="209.94142133333335" y="267" font-size="17" font-weight="700" text-anchor="end" fill="white">1,974,188</text>
+  <text x="386" y="169" font-size="20" font-weight="700" text-anchor="start" fill="#24363e">Cache hit rate (%)</text>
+  <line x1="386.0" y1="185" x2="386.0" y2="291" stroke="#d7e0e2" stroke-width="1" />
+  <text x="386.0" y="317" font-size="15" font-weight="400" text-anchor="middle" fill="#495d65">0</text>
+  <line x1="525.0" y1="185" x2="525.0" y2="291" stroke="#d7e0e2" stroke-width="1" />
+  <text x="525.0" y="317" font-size="15" font-weight="400" text-anchor="middle" fill="#495d65">50</text>
+  <line x1="664.0" y1="185" x2="664.0" y2="291" stroke="#d7e0e2" stroke-width="1" />
+  <text x="664.0" y="317" font-size="15" font-weight="400" text-anchor="middle" fill="#495d65">100</text>
+  <rect x="386" y="194" width="267.02191890661913" height="29" fill="#38746c" stroke="none" rx="0" />
+  <text x="645.0219189066191" y="215" font-size="17" font-weight="700" text-anchor="end" fill="white">96.05%</text>
+  <rect x="386" y="246" width="156.1473334859699" height="29" fill="#647e93" stroke="none" rx="0" />
+  <text x="534.14733348597" y="267" font-size="17" font-weight="700" text-anchor="end" fill="white">56.17%</text>
+  <text x="737" y="169" font-size="20" font-weight="700" text-anchor="start" fill="#24363e">Actual API cost (CNY)</text>
+  <line x1="737.0" y1="185" x2="737.0" y2="291" stroke="#d7e0e2" stroke-width="1" />
+  <text x="737.0" y="317" font-size="15" font-weight="400" text-anchor="middle" fill="#495d65">0</text>
+  <line x1="876.0" y1="185" x2="876.0" y2="291" stroke="#d7e0e2" stroke-width="1" />
+  <text x="876.0" y="317" font-size="15" font-weight="400" text-anchor="middle" fill="#495d65">0.6</text>
+  <line x1="1015.0" y1="185" x2="1015.0" y2="291" stroke="#d7e0e2" stroke-width="1" />
+  <text x="1015.0" y="317" font-size="15" font-weight="400" text-anchor="middle" fill="#495d65">1.2</text>
+  <rect x="737" y="194" width="85.53596666666668" height="29" fill="#38746c" stroke="none" rx="0" />
+  <text x="814.5359666666667" y="215" font-size="17" font-weight="700" text-anchor="end" fill="white">0.36922</text>
+  <rect x="737" y="246" width="254.38621666666668" height="29" fill="#647e93" stroke="none" rx="0" />
+  <text x="983.3862166666667" y="267" font-size="17" font-weight="700" text-anchor="end" fill="white">1.09807</text>
+  <line x1="32" y1="347" x2="1048" y2="347" stroke="#d7e0e2" stroke-width="1" />
+  <text x="33" y="382" font-size="18" font-weight="400" text-anchor="start" fill="#495d65">Masking reduced total input by 28.7%. Its observed API cost was 2.97 times the full-context cost.</text>
+</svg>

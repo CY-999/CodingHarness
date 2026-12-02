@@ -178,7 +178,7 @@ def context_behavior(traces):
                      f"{common/all_messages:.1%}" if all_messages else "—",commands,same,reads,changed,long_logs])
     if not rows:
         return []
-    return ["## 上下文增长与重复观测",
+    return ["## Context Growth and Repeated Observations",
             table(["组别","核验轨迹","每题首轮 / 末轮 / 峰值输入中位数",
                    "system / user / assistant / tool 占比","主调用选择后 / 同轨迹完整历史","相邻请求完整共同前缀占比",
                    "命令原样重复","其中反馈原样重复",
@@ -192,7 +192,7 @@ def action_divergence(traces):
     pairs = traces.get("paired_paths", [])
     if not pairs:
         return []
-    return ["## 两臂何时开始分歧",
+    return ["## First Divergence Between Paired Runs",
             table(["实例","首请求字节相同","首次命令批文本不同的轮次","首次真正屏蔽旧观测的请求"],
                   [[p["instance"],p["same_initial_request"],p["first_different_command_batch"],
                     p["first_masked_request"]] for p in pairs]),
@@ -220,7 +220,7 @@ def rescore_section(cells,new,store):
                         r.get("runner_seconds"),r.get("rounded_job_minutes"),r["held_minutes"]])
     if not entries:
         return []
-    sections = ["## Requests 原预测的环境敏感性复验",table(["条件","初评","复评","补丁字节核验","满足全部环境采用条件",
+    sections = ["## Grading Environment Sensitivity on Requests",table(["条件","初评","复评","补丁字节核验","满足全部环境采用条件",
                                                         "Runner 秒","逐作业进位分","预算占用分"],entries)]
     if (len(corrected)==2 and corrected["full"]["head_sha"]==corrected["mask"]["head_sha"]):
         arm_counts = []
@@ -250,7 +250,7 @@ def render(result, traces, baseline, previous, new, store=STORE):
         cells[key] = row
     by_run = {str(t["run"]):t for t in traces["runs"]}
     old = frozen_rows(baseline,previous)
-    sections = ["# 上下文实验逐题计量",
+    sections = ["# Context Policies by Instance",
                 "表内记录冻结的探索性开发样本。运行链接对应原始 GitHub Actions 作业。原始基线取自历史运行，同一新增题的 Full 与 Mask 使用相同的 Runtime 和验收环境。"]
     base_pairs = [(old[i],cells.get(("runtime",i,"full"))) for i in previous]
     new_pairs = [(cells.get(("paired",i,"full")),cells.get(("paired",i,"mask"))) for i in new]
@@ -261,7 +261,7 @@ def render(result, traces, baseline, previous, new, store=STORE):
                            f'{a["model_calls"]} / {b.get("model_calls","—")}',
                            f'{a["peak_prompt"]} / {b.get("peak_prompt","—")}',
                            f'{money(a["estimated_cny"])} / {money(b.get("estimated_cny"))}'])
-    sections += ["## 旧题 Runtime 对照", table(["实例","冻结基线","终止","Reliable Full","终止","调用 旧 / 新",
+    sections += ["## Runtime Comparison on Baseline Tasks", table(["实例","冻结基线","终止","Reliable Full","终止","调用 旧 / 新",
                                             "峰值输入 旧 / 新","费用 ¥ 旧 / 新"],base_table)]
     paired = []
     for i,(left,right) in zip(new,new_pairs):
@@ -274,7 +274,7 @@ def render(result, traces, baseline, previous, new, store=STORE):
         paired.append([i,score(left),score(right),score(third) if i in new[:2] else "未列入补充批次",
                        score(exploratory) if i in new[:2] else "—",
                        diff,money(cost_delta)])
-    sections += ["## 新题配对",table(["实例","Full","Observation Masking","LLM Summarization","探索性 Summary 2048",
+    sections += ["## Paired Development Instances",table(["实例","Full","Observation Masking","LLM Summarization","探索性 Summary 2048",
                                         "Mask − Full 输入 Token","Mask − Full ¥"],paired)]
     comparison = [["历史基线 → Reliable Full",*transitions(base_pairs)],["Full → Mask",*transitions(new_pairs)]]
     if any(k[0]=="summary" for k in cells):
@@ -293,7 +293,7 @@ def render(result, traces, baseline, previous, new, store=STORE):
     if any(k[0]=="summary-check" for k in cells):
         comparison.append(["旧题 Full → Summary",*transitions([(cells.get(("runtime",previous[0],"full")),
                                                                 cells.get(("summary-check",previous[0],"summary")))])])
-    sections += ["## 解决状态转移", table(["对照","未解决→解决","解决→未解决","均解决","均未解决","无完整可判配对"],comparison),
+    sections += ["## Paired Outcome Transitions", table(["对照","未解决→解决","解决→未解决","均解决","均未解决","无完整可判配对"],comparison),
                  "empty_patch 计为可判定的未解决，官方跳过其测试。基础设施失败、缺失评分及未派发的臂列入不可判配对。"]
     if any(k[0]=="summary" for k in cells):
         sections.append("Requests 摘要行使用补充夹具。只在其评分环境和原 Full 补丁的复验均通过环境核验时，才将两者计入 Full → Summary 转换。")
@@ -348,15 +348,14 @@ def render(result, traces, baseline, previous, new, store=STORE):
                         ", ".join(f"{k}={v}" for k,v in sorted(trace_states.items())),changed,
                         f"{missing}/{linked}" if linked else "—", masked_failures,
                         handoff_text(sum(run_handoffs,Counter())) if run_handoffs and None not in run_handoffs else "—"])
-    sections += ["## 结果分母",table(["组别","预定","派发记录","已结束","可判","确认解决/预定","解决/派发","解决/可判","空补丁","基础设施失败","已结束但不可判"],outcomes),
+    sections += ["## Outcome Denominators",table(["组别","预定","派发记录","已结束","可判","确认解决/预定","解决/派发","解决/可判","空补丁","基础设施失败","已结束但不可判"],outcomes),
                  "派发记录包括尚待对账的意图。基础设施失败包含在最后一列。任一工作流的 success 仅表示作业成功结束。",
-                 "## 真实用量",table(["组别","总输入 / 输出 Token","含摘要输入 / 输出","缓存命中","总费用 ¥","统一峰价等值 ¥","主模型 ¥","摘要 ¥","摘要延迟秒","Runner 秒","逐作业进位分","预算占用分"],resources),
+                 "## Measured Token and Resource Usage",table(["组别","总输入 / 输出 Token","含摘要输入 / 输出","缓存命中","总费用 ¥","统一峰价等值 ¥","主模型 ¥","摘要 ¥","摘要延迟秒","Runner 秒","逐作业进位分","预算占用分"],resources),
                  "费用按服务端用量和时段计算，完整计价未知记为 —。峰价等值统一按每百万命中、未命中与输出 Token 的 0.04、2、8 元换算，可区分时段折扣和策略开销。摘要占总用量的一部分。Runner 秒取作业起止时长，逐作业进位是账单估计，预算占用另含安全余量及未完成预留。",
-                 "## 每次运行",table(["实例","条件","官方结果","终止","输入 / 输出","单轮输入峰值","缓存命中","请求/含摘要/工具","交接使用/截断/未见使用/未核实","费用 ¥","端到端秒","Runner 秒"],individual),
+                 "## Per-Run Measurements",table(["实例","条件","官方结果","终止","输入 / 输出","单轮输入峰值","缓存命中","请求/含摘要/工具","交接使用/截断/未见使用/未核实","费用 ¥","端到端秒","Runner 秒"],individual),
                  "摘要交接按辅助请求计数。交接使用要求在后续主请求中找到相同摘要，截断要求响应长度、输出上限与退出证据相符。已接受但未见后续使用、证据不足的请求各自单列。",
-                 "## 轨迹诊断计数",table(["组别","终止状态","轨迹核验","实际改变发送历史的运行","后续动作引用在视图缺失/已关联","外层成功但管道阶段失败","交接使用/截断/未见使用/未核实"],signals),
-                 "引用依据路径、符号等字面关联。轨迹计数限于通过核验的请求视图。关联缺失无法单独证明该信息在后续决策中具有因果作用。",
-                 f'阶段保守剩余额度 ¥{result["remaining_reservation_cny"]}，Runner {result["remaining_reservation_minutes"]} 分钟。']
+                 "## Trajectory Diagnostics",table(["组别","终止状态","轨迹核验","实际改变发送历史的运行","后续动作引用在视图缺失/已关联","外层成功但管道阶段失败","交接使用/截断/未见使用/未核实"],signals),
+                 "引用依据路径、符号等字面关联。轨迹计数限于通过核验的请求视图。字面匹配用于定位候选证据，其对后续决策的影响需要干预实验测量。"]
     audit = cells.get(("candidate",previous[0],"runtime-candidate"))
     if audit:
         source = cells.get(("runtime",previous[0],"full"))
@@ -365,7 +364,7 @@ def render(result, traces, baseline, previous, new, store=STORE):
         if audit["state"] == "finished" and (audit["model_calls"] != 0
                 or Decimal(audit["estimated_cny"]) != 0 or any(audit["usage"].values())):
             raise ValueError("Score-only candidate audit reports model usage")
-        sections += ["## 已保全候选的独立验收",
+        sections += ["## Independent Candidate Grading",
                      table(["实例","原始主动提交","候选评分","字节与源一致","Runner 秒","逐作业进位分","预算占用分"],
                            [[previous[0], score(source), score(audit),audit.get("applied_candidate_verified"),
                              audit.get("runner_seconds"),audit.get("rounded_job_minutes"),audit["held_minutes"]]]),
@@ -374,7 +373,7 @@ def render(result, traces, baseline, previous, new, store=STORE):
     sections += action_divergence(traces)
     sections += rescore_section(cells,new,store)
     finished = [r for r in cells.values() if r["state"]=="finished"]
-    sections += ["## 阶段资源总计",
+    sections += ["## Aggregate Resource Usage",
                  table(["已结束作业组","已结算费用 ¥","Runner 秒","逐作业进位分","预算占用分（含待对账）"],
                        [[len(finished),money(complete_sum(finished,"estimated_cny")),
                          sum(r["runner_seconds"] for r in finished),

@@ -1,21 +1,21 @@
-# 官方失败标签与离线评分依赖
+# Scoring Environment Diagnostics
 
-## 封存子集的同补丁复验
+## Regrading Identical Predictions
 
-正式评测为两道题登记了对称复核。每次复核都使用已经归档的原预测，核对 SHA-256 后交给官方评分器。每个原判、环境探针及复验的逐题计数可在正式报告中交叉核对。[复验注册](../experiments/benchmark-rescores.json) · [正式报告的环境复验](benchmark-results.md#原预测的环境复验)
+正式评测为两道题登记了对称复核。每次复核都使用已经归档的原预测，核对 SHA-256 后交给官方评分器。每个原判、环境探针及复验的逐题计数可在正式报告中交叉核对。[复验注册](../experiments/benchmark-rescores.json) · [正式报告的环境复验](benchmark-results.md)
 
 - **Requests 2317。** 初评的隔离服务只监听 HTTP，官方测试还使用 HTTPS、跨主机重定向与 TCP 超时。第一次复验补齐了这些依赖。两臂的 8 项目标测试全部通过，但直接发送预构造请求的旧客户端没有采用环境变量中的 CA，仍有一项注册回归失败。第二次复验在一次性评分容器中保留原证书束并加入本次夹具的根证书。冻结的公开客户端通过普通请求、预构造请求及错误 CA、主机名的反向校验。两臂均通过 8/8 项目标和 133/133 项回归，官方均为 resolved；外层 pytest 仍有一项未纳入官方集合的历史兼容性失败。[隔离评分服务](../scripts/score_requests_environment.py) · [客户端信任校验](../scripts/requests_session_ca.py)
 - **Astropy 14182。** 初评执行了目标测试，但离线可编辑安装缺少固定版本的 setuptools。补齐构建依赖后，两份原预测均成功安装，目标仍为 0/1、回归仍为 9/9，官方均为 unresolved。[构建依赖](../requirements/astropy-rescore.txt)
 
-## 开发集中的评分诊断
+## Development Set Diagnostics
 
-### Pytest 的歧义标签
+### Ambiguous Pytest Failure Labels
 
 核查对象为确定性夹具的同补丁复验 `46620752457`。SWE-bench 5.0.2 的 `harness/reporting.py:89–109` 先读取逐题报告的 resolved 与 unresolved，再对 unresolved 和 error 个例串接测试输出及实例日志，追加分类。发行版 `harness/infra_failure.py:59–86` 顺序查找首个匹配签名。日志任意位置出现 `no tests ran` 或 `collected 0 items` 就会命中 `no_tests_collected`，归入 ambiguous。分类器没有区分外层测试会话和测试启动的内层 pytest。读取的是 PyPI wheel，已核验 SHA-256 为 `b7f0416a1e686eca22c2f749b5f816685a202835032f6683080e2b53545bbb62`。[官方发行包](https://pypi.org/project/swebench/5.0.2/)
 
 此案完整测试输出出现 5 处上述匹配，外层确实收集 72 项，最终为 3 failed、64 passed、5 skipped。目标测试 0/1，回归测试 64/64，官方逐题结果 unresolved。样本继续保留在解决率分母中。首次运行使用相同 284 字节补丁，PEP 517 构建依赖无法联网，触发优先级更高的 network_unreachable。复验日志确认使用离线 wheel 后安装成功。两次评测证据及原有分类均已保留。[首次运行](https://github.com/CY-999/PatchLedger/actions/runs/46618808588) · [独立复验](https://github.com/CY-999/PatchLedger/actions/runs/46620752457)
 
-### 新开发实例的评分准备
+### Build Dependencies
 
 在观察新增题结果前，检查了十个冻结公开基线提交根目录的 `pyproject.toml`。三个实例声明 PEP 517 构建依赖。为两种策略准备相同、无公网出口的评分容器，原有官方安装与评分命令均保留。控制端只下载锁定的纯 Python wheel，校验哈希后复制进对应的评分容器。pip 从容器内文件选择实际需要的依赖。
 
@@ -27,7 +27,7 @@
 
 其余七个公开基线根目录没有该构建文件，未据此推断其全部运行依赖已满足。Requests 新实例的公开 conftest 直接从 pytest-httpbin fixture 获取服务 URL，公开 requirements 锁定 pytest-httpbin 0.2.0、httpbin 0.4.1，保留断网容器。旧 Requests Smoke 的内部 DNS 服务继续只用于原实例。镜像元数据确认了平台与压缩体积，完整评分能力由各臂的实际安装日志、补丁应用、官方报告及外层测试输出验证。[公开 conftest](https://github.com/psf/requests/blob/36453b95b13079296776d11b09cab2567ea3e703/tests/conftest.py) · [公开依赖](https://github.com/psf/requests/blob/36453b95b13079296776d11b09cab2567ea3e703/requirements.txt)
 
-### Requests 配对实验的环境敏感性
+### Requests Network Fixtures
 
 新题初评的两臂均为 unresolved，目标 1/1、回归 73/75。两个官方回归失败均涉及连接 10.255.255.1:80 时内核立即返回网络不可达。冻结 Requests 测试期望的是 100 毫秒连接超时。外层日志还各有 108 个 pytest 设置错误，其中 105 次缺 httpbin provider、2 次缺 httpbin_secure、1 次缺 mocker。官方评分子集与整份日志的用例范围不同。[Full 初评](https://github.com/CY-999/PatchLedger/actions/runs/46632719838) · [Mask 初评](https://github.com/CY-999/PatchLedger/actions/runs/46633571208)
 

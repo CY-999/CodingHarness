@@ -1,6 +1,6 @@
-# 封存 60 题逐例结果
+# Per-Instance Results for the Sealed Evaluation
 
-A 与 B 分别为独立的原始基线、Reliable Runtime 推理。C 和 A+ 在相同轨迹上应用冻结的兜底规则。评分链接指向主表采用的作业。原推理、逐轮复验及其摘要见机读数据与文末复验表。
+A 与 B 分别使用原始基线和 Reliable Runtime 独立推理。C 复用 B 的轨迹，A+ 复用 A 的轨迹，两者采用同类终态交付规则。评分链接指向主表采用的作业。原推理、逐轮复验及其摘要见机读数据与文末复验表。
 
 | 实例 | A | B | C | A+ | A / B 模型调用 | A / B 工具 | A / B 时段费用 ¥ | B 交付依据 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -65,7 +65,7 @@ A 与 B 分别为独立的原始基线、Reliable Runtime 推理。C 和 A+ 在�
 | sympy__sympy-24102 | [unresolved](https://github.com/CY-999/PatchLedger/actions/runs/46860893193) | [unresolved](https://github.com/CY-999/PatchLedger/actions/runs/46860915029) | unresolved | unresolved | 17 / 13 | 20 / 18 | 0.01853788 / 0.01678720 | active_submission |
 | django__django-15851 | [resolved](https://github.com/CY-999/PatchLedger/actions/runs/46861112202) | [resolved](https://github.com/CY-999/PatchLedger/actions/runs/46861088121) | resolved | resolved | 10 / 13 | 16 / 17 | 0.01032052 / 0.01363088 | active_submission |
 
-## 完整配对与未判边界
+## Paired Effects and Bounds for Missing Outcomes
 
 | 对照 | 有评分的配对 | 新增 / 退化 | 差值 pp | 配对 bootstrap 95% 区间 | 精确双侧 p | 全 60 差值边界 pp |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -75,7 +75,7 @@ A 与 B 分别为独立的原始基线、Reliable Runtime 推理。C 和 A+ 在�
 | C-A+ | 58 | 2 / 4 | -3.45 | [-12.07, 5.17] | 0.6875 | [-6.67, 0.0] |
 | A+-A | 58 | 2 / 0 | 3.45 | [0.0, 8.62] | 0.5 | [0.0, 6.67] |
 
-## B 减 A 的逐题资源差异
+## Paired Resource Differences Between B and A
 
 | 指标 | 配对数 | 总差 | 中位数 | 剔除单题的总差范围 |
 | --- | --- | --- | --- | --- |
@@ -91,7 +91,7 @@ A 与 B 分别为独立的原始基线、Reliable Runtime 推理。C 和 A+ 在�
 | workflow_seconds | 58 | -1421 | -5 | -1640 至 -1004 |
 | rounded_job_minutes | 58 | -25 | 0 | -28 至 -18 |
 
-## 原预测的独立环境复验
+## Independent Rescoring of Original Predictions
 
 每行对应同一原预测在该轮环境下的官方判定。合格的复验可补齐原基础设施未判项。每次作业的分钟数按整批计一次。下列补丁摘要为 SHA-256 前 12 位，完整摘要与两项作业收据均在机读数据中。
 

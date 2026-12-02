@@ -1,8 +1,8 @@
-# mini-SWE-agent 单实例基线实测
+# Upstream Baseline Results
 
 本次先固定五道题，再运行一个 Smoke 和四个探索性开发样本。上游及任务固定提交为 `aa86843`。Smoke 的推理和首次评分使用 `1e5151e`；仅评分复验及开发实验使用 `c909d28`。两版推理算法与配置相同。共解决 2 道，未解决 2 道，空补丁 1 道。样本来自 Lite test 的预注册子集，不用于估计总体成绩。[预注册协议](../experiments/protocol.md) · [架构与实现边界](architecture.md)
 
-## 逐题结果与资源
+## Per-Instance Outcomes and Resources
 
 | 实例 / 运行 | Agent 终止状态 | 官方结果 | 模型调用 / 工具动作 | 首次端到端秒 | 首次 Runner 分钟合计 | 磁盘增占 GiB，推理 / 评分 | 最低可用内存 GiB，推理 / 评分 |
 |---|---|---|---:|---:|---:|---:|---:|
@@ -12,9 +12,9 @@
 | [django__django-10914](https://github.com/CY-999/PatchLedger/actions/runs/46607472674) | Submitted | resolved | 16 / 24 | 262 | 4.27 | 3.83 / 3.42 | 6.36 / 6.47 |
 | [sympy__sympy-11400](https://github.com/CY-999/PatchLedger/actions/runs/46608332221) | Submitted | unresolved | 26 / 38 | 263 | 4.25 | 3.68 / 3.37 | 6.51 / 6.48 |
 
-端到端时间取 GitHub 创建到完成的墙钟时间。Runner 时间为两个作业各自起止时长之和。磁盘与内存为约两秒采样；瞬时峰值可能更高。Requests 首次评分结果另存为 `infra_failure/network_unreachable`，表内最终结果来自对同一预测的复验。复验另耗 122 Runner 秒。全阶段 1494 Runner 秒（24.90 分钟）；按每作业向上取整估计 32 分钟，低于 120 分钟上限。没有独立读取账户账单金额。[复验作业](https://github.com/CY-999/PatchLedger/actions/runs/46604982244)
+端到端时间取 GitHub 创建到完成的墙钟时间。Runner 时间为两个作业各自起止时长之和。磁盘与内存为约两秒采样；瞬时峰值可能更高。Requests 首次评分结果另存为 `infra_failure/network_unreachable`，表内最终结果来自对同一预测的复验。复验另耗 122 Runner 秒。五题及复验共耗用 1,494 Runner 秒（24.90 分钟），按作业分别向上取整为 32 分钟。[复验作业](https://github.com/CY-999/PatchLedger/actions/runs/46604982244)
 
-## 模型与上下文
+## Model Calls and Context
 
 | 实例 | 输入 / 输出 Token | 缓存命中 / 未命中 | 单轮输入首轮 → 峰值 | 估算人民币 | 历史消息占比 %，系统 / 用户 / 助手 / 工具 |
 |---|---:|---:|---:|---:|---|
@@ -24,13 +24,13 @@
 | django__django-10914 | 113,920 / 3,156 | 104,320 / 9,600 | 1,529 → 11,487 | 0.04862080 | 0.3 / 17.0 / 24.6 / 58.1 |
 | sympy__sympy-11400 | 255,750 / 4,120 | 242,304 / 13,446 | 1,415 → 15,627 | 0.06954416 | 0.2 / 11.2 / 21.3 / 67.2 |
 
-另有 Smoke 探针 1 次，输入 9、输出 1、费用 ¥0.000026。计入探针共 101 次请求、997,069 输入 Token、23,095 输出 Token，缓存命中 937,856、未命中 59,213。按服务端 usage 和当时官方费率计算 ¥0.34070024，未结算请求 0 次，上限 ¥5。探针后按 Smoke 单题 ¥0.02541 和首次作业用时外推，另外四题约 ¥0.10、19 Runner 分钟；该估算未计题间难度差异，预算放行采用每题 ¥0.99 和 24 分钟的保守上限。
+另有 Smoke 探针 1 次，输入 9、输出 1、费用 ¥0.000026。计入探针共 101 次请求、997,069 输入 Token、23,095 输出 Token，缓存命中 937,856、未命中 59,213。按服务端 usage 和当时官方费率计算 ¥0.34070024，101 次请求均已结算。
 
-请求和服务端返回的模型字段均为 `deepseek-flash`。官方公布的别名映射为 DeepSeek-V4.1-Flash-1017；响应未提供独立的权重版本证明。返回指纹种数 1，完整标识随账本保存。请求显式设置 thinking=disabled、temperature=0、top_p=1、最大输出 2048（探针 32）。每次请求前按全部未命中、输出上限和序列化字节保守预留；单题任务进程无网络重试。当前计价按每百万命中/未命中/输出 Token 的高峰人民币 0.04/2/8、闲时减半计算，计价与保护上限分别记录。[官方计价](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)
+请求和服务端返回的模型字段均为 `deepseek-flash`。官方公布的别名映射为 DeepSeek-V4.1-Flash-1017；响应未提供独立的权重版本证明。返回指纹种数 1，完整标识随账本保存。请求显式设置 thinking=disabled、temperature=0、top_p=1、最大输出 2048（探针 32）。每次请求前按全部未命中、输出上限和序列化字节保守预留；单题任务进程无网络重试。实验计价按每百万命中/未命中/输出 Token 的高峰人民币 0.04/2/8、闲时减半计算，计价与保护上限分别记录。[官方计价](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)
 
 各角色占比使用 LiteLLM 所附代理分词器，对每次实发的序列化消息前缀分角色计数后累加，反映反复进入上下文的比重。DeepSeek 只回报整次请求的 Token；表中角色占比不能直接作计费拆分。增长曲线、各轮 usage、命令与观测重复索引和代理计数差异均保存在本地 `artifacts/baseline-analysis.json`，可由 [分析脚本](../scripts/analyze_runs.py) 重算。
 
-## 从轨迹定位失败
+## Failure Analysis
 
 | 任务 | 实际观察 | 能支持的判断 |
 |---|---|---|
@@ -42,11 +42,11 @@
 
 以上步号中，涉及单条工具命令的使用工具序号，涉及整轮推理的使用模型轮数；原始轨迹保留二者关系。官方评分与开放侧诊断分目录归档，只汇总计数和错误类别。Smoke 的服务修复仅影响验收：在无公网出口的独立 Docker 网络内给 httpbin 部署 DNS 别名并做实际 HTTP 探测，未修改官方断言、跳过用例或重跑模型。
 
-## 五题基线暴露的运行时问题
+## Runtime Implications
 
 - **预算估算。** 五题的输入随历史增长，工具观测约占代理 Token 的 56%–67%。pytest 在本地保守估算达到阈值时终止。约 94% 的输入命中提供方缓存，因此输入 Token 缩减比例不能单独预测费用。[用量校准回放](budget-calibration.md)
 - **工具反馈。** Requests、pytest 和 SymPy 均出现管道末端成功、上游测试失败或未启动的情况。后续的结构化观测分别记录外层退出码和可归因的管道阶段。[运行时故障验证](runtime-validation.md)
 - **重复观测。** 五题均未出现逐字相同的整条命令。pytest 对同一模块读取了不同代码段，也两次获得相同失败观测。Requests 的两次补丁读取分别承担检查和提交。比较冗余时需要保留动作目的与工作树版本。[上下文实证](context-results.md)
 - **未提交的工作树。** pytest 已修改文件却没有提交。检查点和正式预测需要分别记录；正式系统对完整终态实施独立的交付校验。[交付规则](benchmark-delivery.md)
 
-逐轮复算读取操作者归档 `artifacts/<run-id>/`，基线汇总位于 `artifacts/baseline-analysis.json`。原始 Actions artifact 的保留期为一天。[冻结任务与协议](../experiments/protocol.md)
+逐轮复算读取操作者归档 `artifacts/<run-id>/`，基线汇总位于 `artifacts/baseline-analysis.json`。[冻结任务与协议](../experiments/protocol.md)

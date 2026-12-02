@@ -506,15 +506,15 @@ def analyze():
 
 def markdown(data):
     rows=data["historical"]+data["agents"]
-    sections=["# 执行恢复与决策实验逐题指标","模型调用与 Token 取自已结算请求。费用按服务端用量及调用时段记录。"
+    sections=["# Execution Recovery and Decision Policies by Instance","模型调用与 Token 取自已结算请求。费用按服务端用量及调用时段记录。"
               "所有已完成的配对均核对首请求、任务镜像、模型参数、预算、主动预测与官方评分。"]
-    sections+=["## 主动提交",table(["来源","实例","策略","官方状态","终态","模型 / 工具","输入 / 输出","命中 / 未命中",
+    sections+=["## Model Submissions",table(["来源","实例","策略","官方状态","终态","模型 / 工具","输入 / 输出","命中 / 未命中",
                  "峰值输入","时段费用 ¥","统一低峰 ¥","工作流秒","恢复 / 超时","决策提示"],
                  [[r.get("wave","历史 Full"),r["instance"],r["policy"],f"[{r['status']}]({run_url(r['run'])})",
                    r["termination"],f"{r['model_calls']} / {r['tool_calls']}",f"{r['usage']['prompt_tokens']} / {r['usage']['completion_tokens']}",
                    f"{r['usage']['prompt_cache_hit_tokens']} / {r['usage']['prompt_cache_miss_tokens']}",r["peak_prompt"],r["cny"],r["fixed_offpeak_cny"],
                    r["seconds"],f"{r['recovered']} / {len(r['timeouts'])}",len(r["notes"])] for r in rows])]
-    sections+=["## 独立候选验收",table(["实例","原运行","候选 SHA-256","原主动结果","候选评分","评分异常","Runner 分钟"],
+    sections+=["## Independent Scoring of Terminal Candidates",table(["实例","原运行","候选 SHA-256","原主动结果","候选评分","评分异常","Runner 分钟"],
               [[r["instance"],r["source"],r["sha256"],r["original_status"],
                 f"[{r['status']}]({run_url(r['run'])})",
                 r["audit"].get("failure_reason"),r["minutes"]] for r in data["candidates"]])]
@@ -529,24 +529,24 @@ def markdown(data):
             for name,values in (("Full",stats["control"]),(arm,stats["candidate"])):
                 groups.append([wave,arm,name,f"{values['n']}/{stats['expected']}",values["solved"],values["triggers"],
                                values["model_calls"],values["tool_calls"],values["cny"],stats["screen"]])
-    sections+=["## 配对筛选","开发筛选使用预注册门槛。独立配对沿用同一尺度作描述性对照，逐题结果保留于上表。",
+    sections+=["## Paired Policy Comparisons","开发筛选使用预注册门槛。独立配对沿用同一尺度作描述性对照，逐题结果保留于上表。",
                table(["批次","配对候选","策略","已配对 / 预注册","解决","触发","模型","工具","时段费用 ¥","筛选"],groups),
                {"discovery_incomplete":"开发配对尚不完整。",
                 "retain_full_after_discovery":"开发配对完整，所有候选均未通过预注册条件，默认保留 Full。",
-                "independent_comparison_incomplete":"开发阶段选出候选，独立配对证据尚不完整。",
+                "independent_comparison_incomplete":"开发样本选出了执行恢复策略，独立验证中有实例缺少一臂的官方评分。",
                 "retain_full_after_validation":"独立配对完整，候选未通过筛选条件，默认保留 Full。",
                 "validation_supports_selected_arm":"独立配对完整，候选通过筛选条件。"}[data["recommendation"]],
                f"已结算 {data['priced_completed_runs']}/{data['stage_runs']} 个已派发运行，已核实用量对应 ¥{data['known_cny']}。"
-               f"逐作业计 {data['rounded_minutes']} 分钟，含预留可用 ¥{data['available_cny']}、{data['available_minutes']} 分钟。"]
+               f"Runner 合计 {data['rounded_minutes']} 分钟，按作业向上取整。"]
     if data["pending"]:
-        sections+=["## 尚缺证据",table(["批次","实例","策略","状态"],[[r["wave"],r["cell"]["instance"],
+        sections+=["## Missing Independent Scores",table(["批次","实例","策略","状态"],[[r["wave"],r["cell"]["instance"],
             r["cell"]["policy"],r["reason"]] for r in data["pending"]])]
     if data["equivalent_input"]:
         extra=data["equivalent_input"]
         identity=extra["identity"]
         source=next(r for r in rows if r["run"]==identity["source_run"])
         failure=source["original_failure"]
-        sections+=["## 相同预测输入的补充比较",
+        sections+=["## Comparison Using Identical Grading Inputs",
                    f"Sphinx 原运行 {source['run']} 模型步骤 {failure['inference_step_seconds']} 秒，提交了预测。"
                    f"首次评分步骤 {failure['failed_grade_step_seconds']} 秒，数据准备进程以 134 退出。该运行独立成绩为 unscored。"
                    f"另一臂运行 {identity['donor_run']} 的官方成绩为 {identity['status']}。两次原始预测 JSONL 的完整字节、"
@@ -557,7 +557,7 @@ def markdown(data):
                        for arm_type in ("control","candidate") for name,c in extra["comparisons"].items()
                        for arm,t in [("full" if arm_type=="control" else name,c[arm_type])]])]
     if data["operations"]:
-        sections+=["## 额外评分操作",table(["批次","实例","状态"],[[r["wave"],r["cell"]["instance"],r["reason"]]
+        sections+=["## Supplementary Grading Records",table(["批次","实例","状态"],[[r["wave"],r["cell"]["instance"],r["reason"]]
                    for r in data["operations"]])]
     return "\n\n".join(sections)+"\n"
 
