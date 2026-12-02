@@ -1,0 +1,106 @@
+name: Review identical submitted predictions
+run-name: rescore/${{ inputs.role }}/${{ inputs.ticket }}/${{ inputs.score_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      role: {type: choice, options: [score, relay], required: true}
+      instance: {type: string, required: true}
+      ticket: {type: string, required: true}
+      expected_sha: {type: string, required: true}
+      score_id: {type: string, required: true}
+      limit: {type: choice, options: ['14', '22', '30', '38'], required: true}
+      ciphertext: {type: string, required: false}
+permissions: {contents: read, actions: read}
+concurrency:
+  group: rescore-${{ inputs.role }}-${{ inputs.ticket }}
+  cancel-in-progress: false
+env:
+  INSTANCE: ${{ inputs.instance }}
+  TICKET: ${{ inputs.ticket }}
+  LIMIT: ${{ inputs.limit }}
+jobs:
+  relay:
+    if: >-
+      inputs.role == 'relay' && inputs.score_id != '0' && github.event_name == 'workflow_dispatch' &&
+      github.repository == 'CY-999/CodingHarness' && github.repository_id == '1478942632' &&
+      github.actor == 'CY-999' && github.triggering_actor == 'CY-999' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/main' && github.sha == inputs.expected_sha &&
+      !github.event.repository.private && !github.event.repository.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - name: Verify registered batch and transfer ciphertext
+        env:
+          ENVELOPE: ${{ inputs.ciphertext }}
+        run: |
+          umask 077
+          python3 -m scripts.benchmark_rescore check "$INSTANCE"
+          python3 -I - <<'PY'
+          import base64, os
+          from pathlib import Path
+          data=os.environ.pop("ENVELOPE")
+          if not 0 < len(data) <= 60000:
+              raise ValueError("Unexpected encrypted packet size")
+          (Path(os.environ["RUNNER_TEMP"])/"ciphertext.der").write_bytes(base64.b64decode(data,validate=True))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: ciphertext, path: '${{ runner.temp }}/ciphertext.der', if-no-files-found: error, retention-days: 1}
+  score:
+    if: >-
+      inputs.role == 'score' && inputs.score_id == '0' && inputs.ciphertext == '' &&
+      github.event_name == 'workflow_dispatch' && github.repository == 'CY-999/CodingHarness' &&
+      github.repository_id == '1478942632' && github.actor == 'CY-999' && github.triggering_actor == 'CY-999' &&
+      github.run_attempt == 1 && github.ref == 'refs/heads/main' && github.sha == inputs.expected_sha &&
+      !github.event.repository.private && !github.event.repository.fork &&
+      contains(fromJSON('["14","22","30","38"]'), inputs.limit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ fromJSON(inputs.limit) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: '3.11.9'}
+      - name: Verify registration and create one-job RSA recipient
+        run: |
+          umask 077
+          python -m scripts.benchmark_rescore check "$INSTANCE"
+          mkdir -m 700 "$RUNNER_TEMP/recipient" "$RUNNER_TEMP/grade-home" "$RUNNER_TEMP/grade-temp"
+          openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 1 \
+            -subj "/CN=benchmark-score-$GITHUB_RUN_ID" -keyout "$RUNNER_TEMP/recipient/key" \
+            -out "$RUNNER_TEMP/recipient/recipient.pem" 2>/dev/null
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: recipient, path: '${{ runner.temp }}/recipient/recipient.pem', if-no-files-found: error, retention-days: 1}
+      - name: Receive verified original bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          python -m scripts.benchmark_rescore receive "$INSTANCE" "$RUNNER_TEMP/recipient" >"$RUNNER_TEMP/receive.log" 2>&1
+          rm -- "$RUNNER_TEMP/recipient/key"
+      - name: Run unchanged official scoring rules
+        id: grade
+        run: |
+          umask 077
+          env -i HOME="$RUNNER_TEMP/grade-home" RUNNER_TEMP="$RUNNER_TEMP/grade-temp" \
+            PATH="$pythonLocation/bin:/usr/local/bin:/usr/bin:/bin" LD_LIBRARY_PATH="$pythonLocation/lib" LANG=C.UTF-8 \
+            GITHUB_ACTIONS=true RUNNER_OS=Linux GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" TICKET="$TICKET" LIMIT="$LIMIT" \
+            python -m scripts.benchmark_rescore score "$INSTANCE" "$RUNNER_TEMP/recipient" >"$RUNNER_TEMP/score.log" 2>&1
+      - name: Seal original-prediction scoring evidence
+        id: seal
+        if: always()
+        run: |
+          umask 077
+          root="$RUNNER_TEMP/recipient"
+          mkdir -p "$root/stage"
+          for name in receive score; do
+            if [[ -f "$RUNNER_TEMP/$name.log" ]]; then cp "$RUNNER_TEMP/$name.log" "$root/stage/$name.log"; fi
+          done
+          printf '%s\n' "$GITHUB_RUN_ID" > "$root/stage/run-id"
+          python -m scripts.study_archive seal evaluation "$root/stage" "$RUNNER_TEMP/sealed-evaluation"
+          rm -rf -- "$root"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.seal.outcome == 'success'
+        with: {name: evaluation, path: '${{ runner.temp }}/sealed-evaluation', if-no-files-found: error, retention-days: 3}

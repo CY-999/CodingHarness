@@ -1,6 +1,7 @@
 """Protocol and crash-window tests. Host Git only sees a synthetic temp fixture."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -134,15 +135,17 @@ class CheckpointProtocol(unittest.TestCase):
 
 
 class GitWorkspace(unittest.TestCase):
+    @patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_COUNT="0")
     def test_candidate_covers_index_worktree_and_new_files_without_touching_task_index(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             repo = root / "repo"
             repo.mkdir()
             def git(*args):
-                return subprocess.check_output(["git", "-c", "user.name=fixture", "-c", "user.email=f@example.invalid",
-                                                "-c", "core.autocrlf=false", *args], cwd=repo,
-                                               stderr=subprocess.DEVNULL)
+                result = subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=f@example.invalid",
+                                         "-c", "core.autocrlf=false", *args], cwd=repo, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+                return result.stdout
             git("init", "--quiet")
             (repo/"a.txt").write_bytes(b"base\n")
             (repo/"removed").write_bytes(b"gone\n")

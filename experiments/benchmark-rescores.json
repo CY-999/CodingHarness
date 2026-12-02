@@ -1,0 +1,46 @@
+{
+  "scope": "Identical nonempty predictions from both arms of each listed case. No additional inference.",
+  "analysis": "Fill an unavailable primary verdict only with a verified official regrade. Keep definitive original verdicts and report their environment sensitivity separately.",
+  "cases": {
+    "psf__requests-2317": [
+      {
+        "source_run": 46849478128,
+        "source_sha": "6401f94859f3a26dfb921a6668bfbe89c13af72d",
+        "arm": "A",
+        "role": "active",
+        "jsonl_sha256": "6ac279e1db562ed82382d01c84ec725e9e164a6aa6a9de59adeaf89214129e2c",
+        "patch_sha256": "f94e952daf35d765c3d8b75a9ac58f48031d369bd87b8aeecc4a1b29076a3638",
+        "patch_bytes": 1430
+      },
+      {
+        "source_run": 46849495196,
+        "source_sha": "6401f94859f3a26dfb921a6668bfbe89c13af72d",
+        "arm": "B",
+        "role": "active",
+        "jsonl_sha256": "1ac3940471128369f14072fbb4b6c223f04fc06c2144ea3ede5123b321335878",
+        "patch_sha256": "1722c0941a13a787eda664079fc7f0ed76348eef2137f7906490e49f83421c36",
+        "patch_bytes": 1033
+      }
+    ],
+    "astropy__astropy-14182": [
+      {
+        "source_run": 46843823533,
+        "source_sha": "6401f94859f3a26dfb921a6668bfbe89c13af72d",
+        "arm": "A",
+        "role": "active",
+        "jsonl_sha256": "21b23976190f1143f1848101510739f1add230b6c37642acc5589cbf9dc3abfc",
+        "patch_sha256": "722fe71738de688435a8eb3b12cfd54cf00e9a5df470b3f6dfbb76a0daa30f4c",
+        "patch_bytes": 1278
+      },
+      {
+        "source_run": 46843836909,
+        "source_sha": "6401f94859f3a26dfb921a6668bfbe89c13af72d",
+        "arm": "B",
+        "role": "fallback",
+        "jsonl_sha256": "07b28da8ecd9d231f7d01acec79d32b44840e11d3163ad8ac35bf9862a57153d",
+        "patch_sha256": "82a8c825b0a6d6a2d24d043c6fa768d9cffa5825b454f5d32551d3d6c4188eaa",
+        "patch_bytes": 1495
+      }
+    ]
+  }
+}

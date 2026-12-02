@@ -157,6 +157,12 @@ if [[ -n "$build_lock" ]]; then
   fi
   python -m pip download --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes \
     "${wheel_target[@]}" --dest "$EVAL_WHEELHOUSE" -r "$build_lock"
+  if [[ "${EVAL_ASTROPY_BUILD_REVIEW:-}" == true ]]; then
+    [[ "${FORMAL_EVALUATION:-}" == true && "$mode" == prediction && "$INSTANCE" == astropy__astropy-14182 ]]
+    [[ "$build_lock" == requirements/scientific-build.txt ]]
+    python -m pip download --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes \
+      "${wheel_target[@]}" --dest "$EVAL_WHEELHOUSE" -r requirements/astropy-rescore.txt
+  fi
   (cd "$EVAL_WHEELHOUSE" && sha256sum -- *.whl) > evidence/build-wheel-sha256.txt
 fi
 if [[ "${EVAL_REQUESTS_SENSITIVITY:-}" == true ]]; then
@@ -196,7 +202,12 @@ for attempt in range(10):
 PY
 fi
 phase evaluation
-/usr/bin/time -v python scripts/official_evaluation.py \
+scorer=scripts/official_evaluation.py
+if [[ "${EVAL_REQUESTS_TLS_REVIEW:-}" == true ]]; then
+  [[ "${FORMAL_EVALUATION:-}" == true && "$mode" == prediction && "$INSTANCE" == psf__requests-2317 ]]
+  scorer=scripts/score_requests_environment.py
+fi
+/usr/bin/time -v python "$scorer" \
   --dataset_name "$instance_file" --split test --instance_ids "$INSTANCE" \
   --predictions_path "$prediction" --max_workers 1 --timeout "$timeout" --run_id "$run_id" --report_dir evidence
 python - "$run_id" "$mode" <<'PY'
