@@ -1,0 +1,108 @@
+name: Regrade original Sphinx prediction
+run-name: decision/${{ inputs.ticket }}/${{ inputs.policy }}/${{ inputs.instance }}
+on:
+  workflow_dispatch:
+    inputs:
+      wave: {type: string, required: true}
+      policy: {type: string, required: true}
+      instance: {type: string, required: true}
+      ticket: {type: string, required: true}
+      expected_sha: {type: string, required: true}
+      source_run: {type: string, required: true}
+      candidate_sha256: {type: string, required: true}
+permissions:
+  contents: read
+concurrency:
+  group: decision-${{ inputs.ticket }}
+  cancel-in-progress: false
+jobs:
+  evaluation:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'CY-999/CodingHarness' &&
+      github.repository_id == '1478942632' && !github.event.repository.private && !github.event.repository.fork &&
+      github.actor == 'CY-999' && github.triggering_actor == 'CY-999' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1 && github.sha == inputs.expected_sha &&
+      inputs.wave == 'validation-regrade' && inputs.policy == 'original-prediction' &&
+      inputs.instance == 'sphinx-doc__sphinx-8713' && inputs.ticket == 'dcs-69bd0e710e45d35d' &&
+      inputs.source_run == '46823398036' &&
+      inputs.candidate_sha256 == '1a5c89100b4f7b663190377793aa33afc2d3a4725e5b2aa015335c7008909f2c'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: '3.11.9'}
+      - name: Confirm registered scoring ticket
+        env:
+          WAVE: ${{ inputs.wave }}
+          POLICY: ${{ inputs.policy }}
+          INSTANCE: ${{ inputs.instance }}
+          TICKET: ${{ inputs.ticket }}
+          SOURCE_RUN: ${{ inputs.source_run }}
+          PATCH_SHA256: ${{ inputs.candidate_sha256 }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python -m scripts.decision_study check-input "$WAVE" "$INSTANCE" "$POLICY" "$TICKET" 0 \
+            --source-run "$SOURCE_RUN" --candidate-sha256 "$PATCH_SHA256"
+      - name: Verify original prediction and record provenance
+        env:
+          ORIGINAL_JSONL_B64: ${{ secrets.CH_SCORE_46823398036 }}
+        run: |
+          umask 077
+          python -I - <<'PY'
+          import base64, hashlib, json, os
+          from pathlib import Path
+          encoded = os.environ.pop("ORIGINAL_JSONL_B64")
+          if len(encoded) != 1428:
+              raise ValueError("Invalid prediction transfer size")
+          raw = base64.b64decode(encoded, validate=True)
+          digest = hashlib.sha256(raw).hexdigest()
+          if len(raw) != 1069 or digest != "376081e39c0ce033f5383d059209f93f6b6e77deb3c2a86a266b04c912949770":
+              raise ValueError("Original file checksum mismatch")
+          line, = raw.decode("utf-8").splitlines()
+          item = json.loads(line)
+          if (set(item) != {"instance_id","model_name_or_path","model_patch"}
+                  or item["instance_id"] != "sphinx-doc__sphinx-8713" or item["model_name_or_path"] != "deepseek-flash"):
+              raise ValueError("Unexpected prediction identity")
+          patch = item["model_patch"].encode("utf-8")
+          patch_sha = hashlib.sha256(patch).hexdigest()
+          if len(patch) != 948 or patch_sha != "1a5c89100b4f7b663190377793aa33afc2d3a4725e5b2aa015335c7008909f2c":
+              raise ValueError("Original patch checksum mismatch")
+          output = Path(os.environ["RUNNER_TEMP"])/"original"
+          output.mkdir(mode=0o700)
+          (output/"prediction.jsonl").write_bytes(raw)
+          (output/"regrade-audit.json").write_text(json.dumps({
+              "source_run":46823398036, "source_head_sha":"b397c020e6a8106de51d733f5f8323692d976262",
+              "prediction_jsonl_sha256":digest, "prediction_sha256":patch_sha, "instance_id":item["instance_id"],
+          }) + "\n", encoding="utf-8")
+          PY
+      - name: Score original submission in a clean environment
+        id: grade
+        run: |
+          umask 077
+          mkdir -m 700 "$RUNNER_TEMP/grade-home" "$RUNNER_TEMP/grade-temp"
+          env -i HOME="$RUNNER_TEMP/grade-home" RUNNER_TEMP="$RUNNER_TEMP/grade-temp" \
+            PATH="$pythonLocation/bin:/usr/local/bin:/usr/bin:/bin" LD_LIBRARY_PATH="$pythonLocation/lib" \
+            LANG=C.UTF-8 GITHUB_ACTIONS=true RUNNER_OS=Linux CONTEXT_STUDY=true GITHUB_SHA="$GITHUB_SHA" \
+            GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+            bash scripts/evaluate.sh sphinx-doc__sphinx-8713 "$RUNNER_TEMP/original/prediction.jsonl" \
+            >"$RUNNER_TEMP/grade-console.log" 2>&1
+      - name: Seal original and repaired environment evidence
+        id: archive
+        if: always() && steps.grade.outcome != 'skipped'
+        run: |
+          stage="$RUNNER_TEMP/regrade-evidence"
+          mkdir -p "$stage/evidence" "$stage/logs"
+          if [[ -d evidence ]]; then cp -a evidence/. "$stage/evidence/"; fi
+          if [[ -d logs/run_evaluation ]]; then mv logs/run_evaluation "$stage/logs/"; fi
+          if [[ -f "$RUNNER_TEMP/grade-console.log" ]]; then cp "$RUNNER_TEMP/grade-console.log" "$stage/evidence/console.log"; fi
+          cp "$RUNNER_TEMP/original/regrade-audit.json" "$stage/evidence/"
+          python -m scripts.study_archive seal evaluation "$stage" "$RUNNER_TEMP/sealed-evaluation"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.archive.outcome == 'success'
+        with:
+          name: evaluation
+          path: ${{ runner.temp }}/sealed-evaluation/
+          if-no-files-found: error
+          retention-days: 3

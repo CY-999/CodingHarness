@@ -180,6 +180,19 @@
           "policy": "full"
         }
       ]
+    },
+    "validation-regrade": {
+      "requires": [
+        "validation"
+      ],
+      "cells": [
+        {
+          "instance": "sphinx-doc__sphinx-8713",
+          "policy": "original-prediction",
+          "source_run": 46823398036,
+          "candidate_sha256": "1a5c89100b4f7b663190377793aa33afc2d3a4725e5b2aa015335c7008909f2c"
+        }
+      ]
     }
   }
 }

@@ -14,7 +14,7 @@ from zipfile import ZipFile
 from harness.context import make_policy
 from harness.replay import wire_messages
 from scripts.adaptive_report import prediction_audit, sampled_resources
-from scripts.context_study import ROOT, diagnostics, read, save
+from scripts.context_study import ROOT, diagnostics, duration, read, save
 from scripts.decision_study import LEDGER, PROTOCOL, STORE, candidate_stats, ticket
 from scripts.deepseek_model import compact, peak_cost, read_usage
 from scripts.study_report import table
@@ -86,7 +86,67 @@ def official_candidate(folder,row):
                 official_tests={kind:{k:len(v) for k,v in values.items()} for kind,values in detail["tests_status"].items()})
 
 
-def audit_agent(folder, row):
+def audit_regrade(folder, row, source_folder, source):
+    """Bind the original submitted JSONL and patch to a separate, score-only official report."""
+    verify_files(folder,row)
+    verify_files(source_folder,source)
+    check(row["wave"]=="validation-regrade" and row["policy"]=="original-prediction"
+          and source["wave"]=="validation" and source["status"]=="unscored" and source["termination"]=="Submitted"
+          and source["instance"]==row["instance"] and row["source_run"]==source["run"] and row["model_calls"]==0,
+          "Regrade source or zero-model contract differs")
+    check(not (folder/"inference-evidence.zip").exists(),"Regrade must not perform inference")
+    with ZipFile(source_folder/"prediction.zip") as z:
+        raw=z.read("prediction.jsonl")
+    pred,=[json.loads(line) for line in raw.splitlines() if line.strip()]
+    jsonl_sha=hashlib.sha256(raw).hexdigest()
+    patch=pred["model_patch"].encode()
+    patch_sha=hashlib.sha256(patch).hexdigest()
+    case=source["instance"]
+    model=pred["model_name_or_path"]
+    run=f"prediction-{row['run']}-1"
+    check(pred["instance_id"]==case and model=="deepseek-flash" and patch and
+          patch_sha==row.get("prediction_sha256",row.get("candidate_sha256")),"Original patch differs from the registration")
+    with ZipFile(source_folder/"evaluation.zip") as z:
+        check(not any(n.endswith("/report.json") or (n.startswith("evidence/") and ".prediction-" in n)
+                      for n in z.namelist()),"Original grading already has official case evidence")
+        log=z.read("evidence/run.log").decode("utf8","replace")
+    check("terminate called without an active exception" in log and "exit_code=134" in log
+          and re.search(r"(?m)^\S+ dataset\s*$",log),"Original grading abort evidence differs")
+    with ZipFile(folder/"evaluation.zip") as z:
+        receipt=json.loads(z.read("evidence/regrade-audit.json"))
+        check(receipt["source_run"]==source["run"] and receipt["source_head_sha"]==source["sha"]
+              and receipt["instance_id"]==case and receipt["prediction_jsonl_sha256"]==jsonl_sha
+              and receipt["prediction_sha256"]==patch_sha,"Regrade handoff identity differs")
+        summary=json.loads(z.read(f"evidence/{model}.{run}.json"))
+        outcome=json.loads(z.read("evidence/outcome.json"))
+        prefix=f"logs/run_evaluation/{run}/{model}/{case}/"
+        record=json.loads(z.read(prefix+"report.json"))[case]
+        applied=z.read(prefix+"patch.diff")
+    grade=row["status"]
+    check(grade in ("resolved","unresolved") and applied==patch
+          and summary["total_instances"]==1 and summary["submitted_ids"]==summary["completed_ids"]==summary[grade+"_ids"]==[case]
+          and outcome["official_status"]==grade and outcome["instance_id"]==case and outcome["has_test_output"]
+          and record["resolved"]==(grade=="resolved") and record["patch_successfully_applied"] is True,
+          "Regrade official score, applied bytes or original-prediction identity differs")
+    runmeta=read(folder/"github-run.json")
+    job=read(source_folder/"github-jobs.json")["jobs"][0]
+    spans={s["name"]:duration(s["started_at"],s["completed_at"]) for s in job["steps"]
+           if s["name"] in ("Run context agent","Score isolated submitted patch")}
+    check(len(spans)==2,"Source inference or failed grading duration missing")
+    return dict(run=row["run"],sha=row["sha"],source_run=source["run"],original_status=source["status"],status=grade,
+                instance=case,original_grade_error="dataset_native_abort_exit_134",model_calls=0,cny="0",
+                original_inference_step_seconds=spans["Run context agent"],failed_grade_step_seconds=spans["Score isolated submitted patch"],
+                original_workflow_seconds=source["workflow_seconds"],original_rounded_minutes=source["rounded_job_minutes"],
+                seconds=duration(runmeta["created_at"],runmeta["updated_at"]),runner_seconds=row["runner_seconds"],
+                rounded_minutes=row["rounded_job_minutes"],handoff_jsonl_sha256=jsonl_sha,
+                prediction=dict(verified=True,state="verified_original_submission_regrade",prediction_bytes=len(patch),
+                                prediction_sha256=patch_sha,official_patch_sha256=hashlib.sha256(applied).hexdigest(),
+                                official_applied=True,official_empty=False),
+                official_tests={t:{k:len(v) for k,v in states.items()} for t,states in record["tests_status"].items()},
+                official_flags=[n for n in ("infra_failure_ids","ambiguous_failure_ids") if case in summary.get(n,[])])
+
+
+def audit_agent(folder, row, regrade=None):
     """Match every billed call to the original provider input and replay all selected views."""
     verify_files(folder, row)
     with ZipFile(folder/"inference-evidence.zip") as z:
@@ -174,16 +234,17 @@ def audit_agent(folder, row):
         fingerprints.add(receipt.get("system_fingerprint"))
     check(all(usage[k]==val for k,val in row["usage"].items()) and costs==Decimal(row["estimated_cny"]),
           "Receipt totals and reconciled ledger differ")
-    audit=prediction_audit(folder,row)
+    audit=regrade["prediction"] if regrade else prediction_audit(folder,row)
     check(audit["verified"] is True,"Official prediction bytes or status could not be verified")
     details=diagnostics(folder,row["instance"])
     low=peak_cost(usage["prompt_cache_hit_tokens"],usage["prompt_cache_miss_tokens"],usage["completion_tokens"])/2
-    return dict(instance=row["instance"],policy=row["policy"],run=row["run"],sha=row["sha"],status=row["status"],
+    return dict(instance=row["instance"],policy=row["policy"],run=row["run"],sha=row["sha"],
+                status=regrade["status"] if regrade else row["status"],regrade=regrade,
                 termination=row["termination"],model_calls=len(views),tool_calls=len(tools),usage=dict(usage),
-                cny=str(costs),fixed_offpeak_cny=str(low),peak_prompt=row["peak_prompt"],seconds=row["workflow_seconds"],
-                low_yield_repeats=low_yield(tools),rounded_minutes=row["rounded_job_minutes"],empty=row["empty_patch"],
-                candidate_bytes=details["candidate_bytes"],prediction=audit,official_tests=details["official_test_counts"],
-                official_flags=details["official_flags"],resources=sampled_resources(folder),
+                cny=str(costs),fixed_offpeak_cny=str(low),peak_prompt=row["peak_prompt"],seconds=row["workflow_seconds"]+(regrade["seconds"] if regrade else 0),
+                low_yield_repeats=low_yield(tools),rounded_minutes=row["rounded_job_minutes"]+(regrade["rounded_minutes"] if regrade else 0),empty=row["empty_patch"],
+                candidate_bytes=details["candidate_bytes"],prediction=audit,official_tests=regrade["official_tests"] if regrade else details["official_test_counts"],
+                official_flags=regrade["official_flags"] if regrade else details["official_flags"],resources=sampled_resources(folder),
                 contract=contract,models=sorted(models),fingerprints=sorted(fingerprints,key=str),wires=wires,actions=actions,
                 timeouts=timeouts,recovered=proved,recovery_feedback_call=first_recovery_feedback,
                 notes=list(notes.values()),triggers=proved+len(notes),prefix_kept=max(0,len(views)-1),
@@ -368,6 +429,13 @@ def analyze():
     check(set(historical)==set(protocol["historical_full"]),"A historical control is missing")
     registered={ticket(w,c):(w,c) for w,s in protocol["waves"].items() for c in s["cells"]}
     agents,candidates,pending=[],[],[]
+    by_run={r["run"]:r for r in ledger if r.get("run")}
+    regrades={}
+    for row in ledger:
+        if row["wave"]=="validation-regrade" and row["state"]=="finished" and row.get("status") in ("resolved","unresolved"):
+            source=by_run[row["source_run"]]
+            check(source["run"] not in regrades,"Multiple official regrades for the same source inference")
+            regrades[source["run"]]=audit_regrade(STORE/str(row["run"]),row,STORE/str(source["run"]),source)
     for row in ledger:
         wave,cell=registered[row["ticket"]]
         check(wave==row["wave"] and all(row[k]==v for k,v in cell.items()), "Ledger does not match registered cell")
@@ -375,16 +443,20 @@ def analyze():
             pending.append(dict(wave=wave,cell=cell,run=row.get("run"),reason=row["state"]))
             continue
         folder=STORE/str(row["run"])
+        joined=regrades.get(row["run"])
         if wave=="candidate":
             verify_files(folder,row)
             audit=official_candidate(folder,row)
             candidates.append(dict(source=row["source_run"],instance=row["instance"],run=row["run"],
                                    sha256=row["candidate_sha256"],status=row["status"],minutes=row["rounded_job_minutes"],
                                    original_status="empty_patch",audit=audit))
-        elif row.get("status") not in SCORED or row.get("uncertain") or row.get("uncertain_tariff"):
+        elif wave=="validation-regrade":
+            if row["source_run"] not in regrades:
+                pending.append(dict(wave=wave,cell=cell,run=row["run"],reason=row.get("failure_reason") or row["status"]))
+        elif (not joined and row.get("status") not in SCORED) or row.get("uncertain") or row.get("uncertain_tariff"):
             pending.append(dict(wave=wave,cell=cell,run=row["run"],reason=row.get("failure_reason") or row["status"]))
         else:
-            agents.append(dict(audit_agent(folder,row),wave=wave))
+            agents.append(dict(audit_agent(folder,row,joined),wave=wave))
     seen={r["ticket"] for r in ledger}
     pending.extend(dict(wave=w,cell=c,reason="not_dispatched") for k,(w,c) in registered.items() if k not in seen)
     comparisons={}
@@ -410,7 +482,9 @@ def analyze():
     held_minutes=sum(r["held_minutes"] for r in ledger)
     return dict(discovery_choice=winner,validation_choice=validation_choice,recommendation=recommendation(winner,validation_choice),
                 comparisons=comparisons,historical=list(historical.values()),agents=agents,
-                candidates=candidates,pending=pending,stage_runs=len(ledger),
+                candidates=candidates,regrades=list(regrades.values()),pending=pending,stage_runs=len(ledger),
+                validation_inference_runs=sum(r["wave"]=="validation" and r["state"]=="finished" for r in ledger),
+                validation_regrade_runs=sum(r["wave"]=="validation-regrade" and r["state"]=="finished" for r in ledger),
                 priced_completed_runs=len(known),known_cny=str(sum((Decimal(r["estimated_cny"]) for r in known),Decimal(0))),
                 held_minutes=held_minutes,held_cny=str(held_money),
                 available_minutes=protocol["runner_minutes"]-held_minutes,
@@ -432,6 +506,14 @@ def markdown(data):
               [[r["instance"],r["source"],r["sha256"],r["original_status"],
                 f"[{r['status']}](https://github.com/CY-999/CodingHarness/actions/runs/{r['run']})",
                 r["audit"].get("failure_reason"),r["minutes"]] for r in data["candidates"]])]
+    if data["regrades"]:
+        sections+=["## 原预测独立复评",table(["实例","原推理 / 首次评分","专用评分","原状态","失败原因",
+                    "模型步骤秒","首次评分步秒","复评工作流秒 / Runner 秒","额外计费分钟","官方结果"],[
+                    [r["instance"],r["source_run"],f"[{r['run']}](https://github.com/CY-999/CodingHarness/actions/runs/{r['run']})",
+                     r["original_status"],r["original_grade_error"],r["original_inference_step_seconds"],r["failed_grade_step_seconds"],
+                     f"{r['seconds']} / {r['runner_seconds']}",r["rounded_minutes"],r["status"]] for r in data["regrades"]]),
+                   f"独立样本实际完成 {data['validation_inference_runs']} 次推理，另有 {data['validation_regrade_runs']} 次专用零模型评分。"
+                   "复评任务的工作流秒数为原流程及额外评分流程之和，间隔等待时间单独处理。"]
     scored=[r for r in data["candidates"] if r["status"] in ("resolved","unresolved")]
     passed=[r for r in scored if r["status"]=="resolved"]
     sections.append(f"已获官方逐题评分的候选补丁 {len(scored)} 份，其中 {len(passed)} 份通过。"

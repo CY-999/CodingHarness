@@ -112,8 +112,14 @@ else:
         raise ValueError("Invalid prediction")
     if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._/-]{0,127}", pred["model_name_or_path"]):
         raise ValueError("Invalid model identifier")
-with HfFileSystem(token=False).open(path, "rb") as source:
-    rows = pq.read_table(source, columns=columns, filters=[("instance_id", "=", os.environ["INSTANCE"])]).to_pylist()
+# Avoid a Dataset scanner and its background prefetch at interpreter shutdown.
+rows = []
+with HfFileSystem(token=False).open(path, "rb") as source, pq.ParquetFile(source, pre_buffer=False) as parquet:
+    for group in range(parquet.num_row_groups):
+        ids = parquet.read_row_group(group, columns=["instance_id"], use_threads=False).column(0).to_pylist()
+        offsets = [i for i,value in enumerate(ids) if value == os.environ["INSTANCE"]]
+        if offsets:
+            rows.extend(parquet.read_row_group(group, columns=columns, use_threads=False).take(offsets).to_pylist())
 assert len(rows) == 1
 spec = make_test_spec(rows[0])
 assert spec.instance_id == os.environ["INSTANCE"] and spec.image == os.environ["IMAGE"] + ":latest"

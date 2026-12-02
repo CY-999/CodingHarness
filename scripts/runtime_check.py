@@ -114,7 +114,8 @@ def collect(run, root=ROOT / "artifacts", *, source_id=None, study=False):
     if study:
         workflow = {"candidate":".github/workflows/context-candidate.yml","requests-regrade":".github/workflows/context-rescore.yml",
                     "adaptive":".github/workflows/adaptive-study.yml","decision":".github/workflows/decision-study.yml",
-                    "terminal":".github/workflows/terminal-candidates.yml"}.get(study, ".github/workflows/context-study.yml")
+                    "terminal":".github/workflows/terminal-candidates.yml",
+                    "decision-regrade":".github/workflows/decision-regrade.yml"}.get(study, ".github/workflows/context-study.yml")
         if source_id is not None or run["path"] != workflow:
             raise ValueError("Unexpected study archive source")
     identity = {"repo": REPO, "run_id": rid, "workflow": workflow, "head_sha": run["head_sha"], "attempt": 1}
@@ -181,7 +182,7 @@ def collect(run, root=ROOT / "artifacts", *, source_id=None, study=False):
         allowed = {"evaluation"} if source_id is not None else NAMES
         if study:
             allowed = {"candidate":{"candidate-prediction", "evaluation"}, "requests-regrade":{"evaluation"},
-                       "terminal":{"evaluation"}}.get(
+                       "terminal":{"evaluation"},"decision-regrade":{"evaluation"}}.get(
                 study, {"inference-evidence", "prediction", "evaluation"})
         skipped_by_gate = False
         if study in ("adaptive","decision") and not names:
@@ -201,7 +202,7 @@ def collect(run, root=ROOT / "artifacts", *, source_id=None, study=False):
             expected = entry.get("digest")
             if expected and not re.fullmatch("sha256:[0-9a-f]{64}", expected):
                 raise ValueError("Unexpected artifact digest format")
-            sealed = study in ("decision","terminal") or (study=="adaptive" and run["head_sha"] not in {
+            sealed = study in ("decision","terminal","decision-regrade") or (study=="adaptive" and run["head_sha"] not in {
                 "12d3de2cae89be7a07e1b18a824f8fac30482ea1","53448de6044a74978b1b69f548131125de588d0a",
                 "53aa8e6947e39ff2ac06fd87d2691929b747074c"})
             wire = ("sealed-" if sealed else "") + entry["name"] + ".zip"

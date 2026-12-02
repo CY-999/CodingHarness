@@ -23,15 +23,21 @@ REPO_ID = 1478942632
 API_CAP, RUNNER_CAP = Decimal("5"), 150
 AGENT = ".github/workflows/decision-study.yml"
 TERMINAL = ".github/workflows/terminal-candidates.yml"
+REGRADE = ".github/workflows/decision-regrade.yml"
+REGRADE_CASE = "sphinx-doc__sphinx-8713"
+REGRADE_RUN = 46823398036
+REGRADE_SOURCE_HEAD = "b397c020e6a8106de51d733f5f8323692d976262"
+REGRADE_JSONL = "376081e39c0ce033f5383d059209f93f6b6e77deb3c2a86a266b04c912949770"
+REGRADE_PATCH = "1a5c89100b4f7b663190377793aa33afc2d3a4725e5b2aa015335c7008909f2c"
 POLICIES = {"full","execution-recovery","decision-recovery"}
 
 
 def is_grade(row):
-    return row["policy"] == "preserved-candidate"
+    return row["policy"] in {"preserved-candidate","original-prediction"}
 
 
 def workflow(row):
-    return TERMINAL if is_grade(row) else AGENT
+    return {"original-prediction":REGRADE,"preserved-candidate":TERMINAL}.get(row["policy"],AGENT)
 
 
 def limits(row):
@@ -54,11 +60,15 @@ def cells(protocol, wave):
     for cell in spec["cells"]:
         if not re.fullmatch(r"[a-zA-Z0-9_.-]+__[a-zA-Z0-9_.-]+-\d+",cell["instance"]):
             raise ValueError("Invalid instance")
-        if is_grade(cell):
+        if cell["policy"]=="original-prediction":
+            if ((wave,cell["instance"],cell.get("source_run"),cell.get("candidate_sha256")) !=
+                    ("validation-regrade",REGRADE_CASE,REGRADE_RUN,REGRADE_PATCH)):
+                raise ValueError("Invalid original prediction registration")
+        elif is_grade(cell):
             if (wave != "candidate" or type(cell.get("source_run")) is not int or cell["source_run"]<=0
                     or not re.fullmatch(r"[a-f0-9]{64}", cell.get("candidate_sha256",""))):
                 raise ValueError("Invalid original candidate registration")
-        elif wave=="candidate" or cell["policy"] not in POLICIES or "source_run" in cell:
+        elif wave in {"candidate","validation-regrade"} or cell["policy"] not in POLICIES or "source_run" in cell:
             raise ValueError("Invalid registered policy")
         amount = str(cell.get("budget", "0" if is_grade(cell) else base.TASK_BUDGET))
         if not (Decimal(amount)==0 if is_grade(cell) else Decimal(".05")<=Decimal(amount)<=base.TASK_BUDGET):
@@ -71,6 +81,14 @@ def cells(protocol, wave):
 
 def plan(protocol, wave, rows):
     spec=protocol["waves"][wave]
+    if wave=="validation-regrade":
+        source=[r for r in rows if r.get("run")==REGRADE_RUN]
+        if (len(source)!=1 or source[0]["instance"]!=REGRADE_CASE or source[0]["wave"]!="validation"
+                or source[0]["policy"]!="execution-recovery" or source[0]["state"]!="finished"
+                or source[0]["sha"]!=REGRADE_SOURCE_HEAD or source[0].get("head_sha")!=REGRADE_SOURCE_HEAD
+                or source[0].get("status")!="unscored" or source[0].get("termination")!="Submitted"
+                or source[0].get("empty_patch") is not False):
+            raise ValueError("Missing the registered unscored original submission")
     for needed in spec.get("requires", []):
         wanted={c["ticket"] for c in cells(protocol,needed)}
         done={r["ticket"] for r in rows if r["wave"]==needed and r["state"]=="finished"}
@@ -165,10 +183,21 @@ def lookup_ticket(row):
 
 def check_workflow(spec, cell):
     triggers=spec.get("on",spec.get(True,{}))
-    allowed={"contents":"read","actions":"read"} if is_grade(cell) else {"contents":"read"}
+    allowed={"contents":"read","actions":"read"} if cell["policy"]=="preserved-candidate" else {"contents":"read"}
     expected={"workflow_dispatch"} if is_grade(cell) else {"workflow_dispatch","workflow_call"}
     if set(triggers)!=expected or spec["permissions"]!=allowed or set(spec["jobs"])!=set(limits(cell)):
         raise ValueError("Unexpected trigger, permissions or jobs")
+    if cell["policy"]=="original-prediction":
+        fields={"wave","instance","policy","ticket","expected_sha","source_run","candidate_sha256"}
+        job=spec["jobs"]["evaluation"]
+        guard=job["if"]
+        if (set(triggers["workflow_dispatch"]["inputs"])!=fields or job["timeout-minutes"]!=8
+                or any(fragment not in guard for fragment in (
+                    "github.repository == 'CY-999/CodingHarness'","github.actor == 'CY-999'",
+                    "github.triggering_actor == 'CY-999'","github.ref == 'refs/heads/main'",
+                    "github.event_name == 'workflow_dispatch'","github.run_attempt == 1",
+                    "github.sha == inputs.expected_sha"))):
+            raise ValueError("Regrade interface, owner guard or deadline differs")
     if not is_grade(cell):
         fields={"wave","instance","policy","ticket","expected_sha","budget"}
         call=triggers["workflow_call"]
@@ -222,10 +251,15 @@ def reviewed_head(cell, protocol):
             if hashlib.sha256(content).hexdigest()!=digest:
                 raise ValueError("Frozen algorithm differs at "+name)
         shared.extend((manifest,selection_path))
-    guarded=shared+(["scripts/terminal_candidates.py","experiments/terminal-candidates.json","harness/checkpoint.py"]
-                    if is_grade(cell) else ["harness","scripts/infer.py","scripts/deepseek_model.py","scripts/decision_study.py",
-                                            "scripts/adaptive_study.py","scripts/sample_runner.py","scripts/requests_fixture.py",
-                                            "tests/test_recovery.py","tests/test_execution.py","tests/test_runtime.py"])
+    if cell["policy"]=="original-prediction":
+        original_submission(STORE/str(REGRADE_RUN))
+        guarded=shared+["scripts/decision_study.py","experiments/decision-tasks.json"]
+    elif is_grade(cell):
+        guarded=shared+["scripts/terminal_candidates.py","experiments/terminal-candidates.json","harness/checkpoint.py"]
+    else:
+        guarded=shared+["harness","scripts/infer.py","scripts/deepseek_model.py","scripts/decision_study.py",
+                        "scripts/adaptive_study.py","scripts/sample_runner.py","scripts/requests_fixture.py",
+                        "tests/test_recovery.py","tests/test_execution.py","tests/test_runtime.py"]
     subprocess.run([*git,"diff","--quiet","HEAD","--",*guarded,"scripts/decision_study.py"],check=True)
     spec=yaml.safe_load(subprocess.check_output([*git,"show","HEAD:"+workflow(cell)]))
     check_workflow(spec,cell)
@@ -276,6 +310,77 @@ def candidate_stats(folder,row):
     return dict(status=status,candidate_audit=audit,model_calls=0,estimated_cny="0",held_cny="0",uncertain=False)
 
 
+def original_submission(folder):
+    manifest=base.read(folder/"collection.json")
+    identity=manifest["identity"]
+    path=folder/"prediction.zip"
+    if (not manifest["complete"] or identity!={"repo":REPO,"run_id":REGRADE_RUN,"workflow":AGENT,
+            "head_sha":REGRADE_SOURCE_HEAD,"attempt":1}
+            or hashlib.sha256(path.read_bytes()).hexdigest()!=manifest["sha256"][path.name]):
+        raise ValueError("Original prediction archive provenance differs")
+    with ZipFile(path) as z:
+        if z.namelist()!=["prediction.jsonl"]:
+            raise ValueError("Invalid original prediction inventory")
+        raw=z.read("prediction.jsonl")
+    if len(raw)!=1069 or hashlib.sha256(raw).hexdigest()!=REGRADE_JSONL:
+        raise ValueError("Original prediction JSONL bytes differ")
+    prediction=json.loads(raw)
+    patch=prediction["model_patch"].encode()
+    if (prediction["instance_id"]!=REGRADE_CASE or prediction["model_name_or_path"]!="deepseek-flash"
+            or len(patch)!=948 or hashlib.sha256(patch).hexdigest()!=REGRADE_PATCH):
+        raise ValueError("Original submitted model patch differs")
+    return patch
+
+
+def regrade_stats(folder,row):
+    case=row["instance"]
+    if (case!=REGRADE_CASE or row["source_run"]!=REGRADE_RUN or row["candidate_sha256"]!=REGRADE_PATCH
+            or any((folder/name).exists() for name in ("prediction.zip","inference-evidence.zip"))):
+        raise ValueError("Unexpected regrade source or artifact inventory")
+    patch=original_submission(folder.parent/str(row["source_run"]))
+    result=dict(status="unscored",model_calls=0,estimated_cny="0",held_cny="0",uncertain=False,
+                regrade_audit={},applied_prediction_verified=False,official_applied_sha256=None)
+    path=folder/"evaluation.zip"
+    if not path.exists():
+        return result
+    with ZipFile(path) as z:
+        files=z.namelist()
+        if len(files)!=len(set(files)):
+            raise ValueError("Duplicate regrade archive members")
+        receipt_file="evidence/regrade-audit.json"
+        if receipt_file in files:
+            receipt=json.loads(z.read(receipt_file))
+            if receipt!={"source_run":REGRADE_RUN,"source_head_sha":REGRADE_SOURCE_HEAD,"instance_id":case,
+                         "prediction_jsonl_sha256":REGRADE_JSONL,"prediction_sha256":REGRADE_PATCH}:
+                raise ValueError("Regrade handoff differs from the original prediction")
+            result["regrade_audit"]=receipt
+        if "evidence/outcome.json" not in files:
+            return result
+        outcome=json.loads(z.read("evidence/outcome.json"))
+        if outcome["instance_id"]!=case:
+            raise ValueError("Unexpected case in regrade outcome")
+        result["failure_reason"]=outcome.get("failure_reason")
+        grade=outcome["official_status"]
+        if grade not in {"resolved","unresolved"}:
+            return result
+        run=f"prediction-{row['run']}-1"
+        prefix=f"logs/run_evaluation/{run}/deepseek-flash/{case}/"
+        summary=json.loads(z.read(f"evidence/deepseek-flash.{run}.json"))
+        detail=json.loads(z.read(prefix+"report.json"))
+        applied=z.read(prefix+"patch.diff")
+        opposite="unresolved" if grade=="resolved" else "resolved"
+        if (not result["regrade_audit"] or outcome["has_test_output"] is not True
+                or z.getinfo(prefix+"test_output.txt").file_size==0 or set(detail)!={case}
+                or detail[case]["patch_successfully_applied"] is not True
+                or detail[case]["resolved"] is not (grade=="resolved") or applied!=patch
+                or summary["total_instances"]!=1
+                or not all(summary[k]==[case] for k in ("submitted_ids","completed_ids",grade+"_ids"))
+                or any(summary[k] for k in (opposite+"_ids","error_ids","empty_patch_ids","infra_failure_ids"))):
+            raise ValueError("Official test evidence, submitted population or applied patch differs")
+    result.update(status=grade,applied_prediction_verified=True,official_applied_sha256=REGRADE_PATCH)
+    return result
+
+
 def refresh(row):
     if not row.get("run"):
         row["run"]=lookup_ticket(row)
@@ -289,10 +394,15 @@ def refresh(row):
         return
     folder=STORE/str(row["run"])
     if not (folder/"collection.json").is_file() or not base.read(folder/"collection.json")["complete"]:
-        collect(run,root=STORE,study="terminal" if is_grade(row) else "decision")
+        study={"preserved-candidate":"terminal","original-prediction":"decision-regrade"}.get(row["policy"],"decision")
+        collect(run,root=STORE,study=study)
     jobs=base.read(folder/"github-jobs.json")["jobs"]
     sec,minutes,_=base.budget_minutes(jobs,limits(row))
-    if is_grade(row):
+    if row["policy"]=="original-prediction":
+        if len(jobs)!=1 or jobs[0]["name"]!="evaluation":
+            raise ValueError("Regrade requires exactly one evaluation job")
+        result=regrade_stats(folder,row)
+    elif is_grade(row):
         result=candidate_stats(folder,row)
     else:
         result=base.analyze(folder,row,job_limits=limits(row),model_job="study")
