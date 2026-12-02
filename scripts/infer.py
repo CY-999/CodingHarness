@@ -47,6 +47,54 @@ def git_snapshot(task, directory):
     subprocess.run(git + ["config", "core.bare", "false"], check=True)
 
 
+def install_base(container, archive, base, time_left):
+    """Restore only the controller's frozen public Git tree into the isolated task container."""
+    with archive.open("rb") as stream:
+        subprocess.run(["docker","exec","-i",container,"tar","--no-same-owner","-xf","-","-C","/testbed"],
+                       stdin=stream,check=True,timeout=time_left())
+    subprocess.run(["docker","exec",container,"git","reset","--hard","--quiet","HEAD"],check=True,timeout=time_left())
+    head = subprocess.check_output(["docker","exec",container,"git","rev-parse","HEAD"],text=True,timeout=time_left())
+    if head.strip() != base:
+        raise RuntimeError("Container HEAD differs from the frozen base")
+
+
+def restore_source(env, archive, base, candidate, seconds):
+    from harness.checkpoint import DockerWorkspace
+    from harness.execution import EnvironmentFailure
+    deadline = time.monotonic() + seconds
+    def remaining():
+        left = deadline - time.monotonic()
+        if left < 1:
+            raise EnvironmentFailure("Source restoration deadline reached")
+        return min(30,int(left))
+    old = env.container_id
+    if not re.fullmatch(r"[0-9a-f]{64}",old or ""):
+        raise EnvironmentFailure("Missing immutable container ID")
+    env.cleanup()
+    existing = subprocess.check_output(["docker","ps","-aq","--no-trunc","--filter","id="+old],timeout=remaining())
+    if existing.strip():
+        raise EnvironmentFailure("Old container destruction is unconfirmed")
+    pull_timeout = env.config.pull_timeout
+    try:
+        env.config.pull_timeout = remaining()
+        env._start_container()  # uses the same pinned image and independently verifies live isolation.
+    finally:
+        env.config.pull_timeout = pull_timeout
+    new = env.container_id
+    if old == new or not re.fullmatch(r"[0-9a-f]{64}",new or ""):
+        raise EnvironmentFailure("Replacement container identity is invalid")
+    install_base(new,archive,base,remaining)
+    if candidate["patch"]:
+        subprocess.run(["docker","exec","-i","-w","/testbed",new,"git","apply","--binary","--whitespace=nowarn","-"],
+                       input=candidate["patch"].encode(),check=True,timeout=remaining(),capture_output=True)
+    remaining()
+    stamp = DockerWorkspace(new,base).capture().stamp
+    remaining()
+    if stamp != candidate["workspace_stamp"]:
+        raise EnvironmentFailure("Rebuilt HEAD, index or worktree patch differs from checkpoint")
+    return stamp
+
+
 def run_task(task, key, directory, *, options=None, run_id=None, fixture=False, study_policy=None, budget="0.99"):
     import yaml
     from minisweagent import __version__, package_dir
@@ -54,6 +102,8 @@ def run_task(task, key, directory, *, options=None, run_id=None, fixture=False, 
     from minisweagent.environments.docker import DockerEnvironment
     from minisweagent.exceptions import Submitted
     from scripts.deepseek_model import DeepSeekModel, MODEL
+    from harness.decision import RECOVERY_POLICIES
+    recovery = study_policy in RECOVERY_POLICIES
 
     if __version__ != "2.4.6":
         raise RuntimeError("Unexpected mini-SWE-agent version")
@@ -111,7 +161,7 @@ def run_task(task, key, directory, *, options=None, run_id=None, fixture=False, 
             from harness.execution import StructuredDockerEnvironment
             environment = StructuredDockerEnvironment
             extra_env = {"record": lambda event: append_event("tools.jsonl", event),
-                         "visible_feedback": options.visible_feedback}
+                         "visible_feedback": options.visible_feedback, "recovery_mode":recovery}
     if fixture:
         from harness.fixture import ScriptedTransport
         if key or not options or not options.checkpoints:
@@ -159,13 +209,7 @@ def run_task(task, key, directory, *, options=None, run_id=None, fixture=False, 
         archive = directory / "snapshot.tar"
         with tarfile.open(archive, "w") as stream:
             stream.add(source, arcname=".git")
-        with archive.open("rb") as stream:
-            subprocess.run(["docker", "exec", "-i", container, "tar", "--no-same-owner", "-xf", "-",
-                            "-C", "/testbed"], stdin=stream, check=True, timeout=90)
-        subprocess.run(["docker", "exec", container, "git", "reset", "--hard", "--quiet", "HEAD"], check=True)
-        head = subprocess.check_output(["docker", "exec", container, "git", "rev-parse", "HEAD"], text=True)
-        if head.strip() != task["base_commit"]:
-            raise RuntimeError("Container HEAD differs from the frozen base")
+        install_base(container,archive,task["base_commit"],lambda:90)
         agent_config = config["agent"] | {
             "step_limit": 50, "cost_limit": 0, "wall_time_limit_seconds": 480,
         }
@@ -176,6 +220,9 @@ def run_task(task, key, directory, *, options=None, run_id=None, fixture=False, 
                           instance_id=task["instance_id"], base_commit=task["base_commit"],
                           workspace_id=container, redact=(key,) if key else ()) if options.checkpoints else None)
             capture = DockerWorkspace(container, task["base_commit"]).capture if checkpoint else None
+            if recovery:
+                capture = lambda: DockerWorkspace(env.container_id,task["base_commit"]).capture()
+                env.restore_source = lambda candidate,seconds: restore_source(env,archive,task["base_commit"],candidate,seconds)
             context = None
             if study_policy:
                 status["study_policy"] = study_policy
@@ -215,13 +262,15 @@ def run_task(task, key, directory, *, options=None, run_id=None, fixture=False, 
             write_json(PREDICTION, {"instance_id": task["instance_id"], "model_name_or_path": MODEL,
                                     "model_patch": result}, secret=key)
         finally:
-            subprocess.run(["docker", "rm", "-f", container], check=True, stdout=subprocess.DEVNULL, timeout=30)
-            env.container_id = None
+            if env.container_id:
+                subprocess.run(["docker", "rm", "-f", env.container_id], check=True, stdout=subprocess.DEVNULL, timeout=30)
+                env.container_id = None
 
 
 def main():
     sys.path.insert(0, str(ROOT))
     from harness.adaptive import EVIDENCE_POLICIES
+    from harness.decision import RECOVERY_POLICIES
     parser = argparse.ArgumentParser()
     parser.add_argument("instance_id")
     parser.add_argument("--runtime", action="store_true")
@@ -230,11 +279,14 @@ def main():
     parser.add_argument("--no-checkpoints", action="store_true")
     parser.add_argument("--plain-tools", action="store_true")
     parser.add_argument("--visible-feedback", action="store_true")
-    parser.add_argument("--study-policy", choices=["full", "mask", "summary", "summary-2048", *EVIDENCE_POLICIES])
+    parser.add_argument("--study-policy", choices=["full", "mask", "summary", "summary-2048", *EVIDENCE_POLICIES,
+                                                  *RECOVERY_POLICIES])
     parser.add_argument("--budget", default="0.99")
     args = parser.parse_args()
     task_id = args.instance_id
     if args.study_policy:
+        if args.study_policy in RECOVERY_POLICIES and (args.plain_tools or args.no_checkpoints):
+            parser.error("Recovery requires structured Docker and checkpoints")
         if not args.runtime or args.fixture or not Decimal("0.05") <= Decimal(args.budget) <= Decimal("0.99"):
             parser.error("Invalid study profile or task budget")
     elif args.budget != "0.99":

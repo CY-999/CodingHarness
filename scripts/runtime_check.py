@@ -186,7 +186,8 @@ def collect(run, root=ROOT / "artifacts", *, source_id=None, study=False):
         skipped_by_gate = False
         if study in ("adaptive","decision") and not names:
             jobs = json.loads((folder / "github-jobs.json").read_bytes())["jobs"]
-            skipped_by_gate = ({j["name"] for j in jobs} == {"inference","evaluation"}
+            expected = ({"study"},) if study=="decision" else ({"inference","evaluation"},{"study"},{"study / study"})
+            skipped_by_gate = ({j["name"] for j in jobs} in expected
                                and all(j["conclusion"] == "skipped" and not j["runner_id"] for j in jobs))
         if (len(artifacts) != listing["total_count"] or len(names) != len(artifacts) or not names <= allowed
                 or run["conclusion"] == "success" and names != allowed and not skipped_by_gate):

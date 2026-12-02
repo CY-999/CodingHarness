@@ -13,6 +13,7 @@ import time
 
 from minisweagent.environments.docker import DockerEnvironment
 from minisweagent.exceptions import Submitted
+from .decision import pytest_result
 
 
 class ToolTimeout(RuntimeError):
@@ -189,11 +190,14 @@ def _decode(chunks, token):
 
 
 class StructuredDockerEnvironment(DockerEnvironment):
-    def __init__(self, *, record: Callable[[dict], None], visible_feedback: bool = False, **kwargs):
+    def __init__(self, *, record: Callable[[dict], None], visible_feedback: bool = False, recovery_mode=False, **kwargs):
         self.record = record
         self.visible_feedback = visible_feedback
         self.tool_calls = 0
         self.last_event = None
+        self.recovery_mode = recovery_mode
+        self.recover_timeout = None
+        self.uncertain_workspace = False
         super().__init__(**kwargs)
 
     def _start_container(self):
@@ -270,6 +274,25 @@ class StructuredDockerEnvironment(DockerEnvironment):
             if expired or (not done and rc in (124, 137) and re.search(r"(?m)^timeout: sending signal ", stderr)):
                 event.update(status="tool_timeout", timed_out=True,
                              timeout_source="controller_transport" if expired else "container_deadline")
+                if self.recovery_mode:
+                    self.uncertain_workspace = True
+                if self.recovery_mode and self.recover_timeout:
+                    try:
+                        recovery = self.recover_timeout(event)
+                    except ToolTimeout:
+                        raise
+                    except Exception as error:
+                        event["recovery_failure_type"] = type(error).__name__
+                        raise ToolTimeout("Could not verify a clean replacement workspace") from error
+                    self.uncertain_workspace = False
+                    event.update(status="timeout_recovered", recovery=recovery, returncode=124)
+                    note = ("\n[harness timeout] The command did not finish. The old task container and its processes "
+                            "were removed; a fresh isolated container now matches the last complete source checkpoint. "
+                            "Temporary files, ignored build outputs and changes from this interrupted command were discarded. "
+                            "Choose a narrower validation or another next action within the original limits.")
+                    event["visible_feedback"] = note
+                    return {"output":output+note,"returncode":124,"exception_info":"RecoveredToolTimeout",
+                            "extra":{"recovered_timeout":True}}
                 raise ToolTimeout("Docker transport deadline" if expired else "Container command deadline")
             if done != [[rc]]:
                 raise EnvironmentFailure("Docker exec ended without a matching completion frame")
@@ -281,9 +304,17 @@ class StructuredDockerEnvironment(DockerEnvironment):
                 event["pipeline"] = {"stages": list(plan.stages), "returncodes": codes}
             event.update(status="completed", test=test_evidence(plan, codes, output))
             result = {"output": output, "returncode": rc, "exception_info": ""}
+            local_state = event["test"]["state"]
+            if self.recovery_mode:
+                classification = pytest_result(event["test"],codes,output,
+                                               command_prefix=command[:plan.start] if plan else "")
+                # Preserve the Full control's observation. The more specific receipt is
+                # controller metadata; only RecoveryView may add a decision intervention.
+                event["pytest_result"] = classification
+                result["extra"] = {"pytest_result":classification}
             self._check_finished(result)
             if self.visible_feedback:
-                note = json.dumps({"pipeline_exit": codes, "local_test": event["test"]["state"]}, separators=(",", ":"))
+                note = json.dumps({"pipeline_exit": codes, "local_test": local_state}, separators=(",", ":"))
                 event["visible_feedback"] = "\n[harness] " + note
                 result["output"] += event["visible_feedback"]
             return result

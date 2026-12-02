@@ -161,6 +161,30 @@ def lookup_ticket(row):
     return matches[0] if matches else None
 
 
+def check_workflow(spec, cell):
+    triggers=spec.get("on",spec.get(True,{}))
+    allowed={"contents":"read","actions":"read"} if is_grade(cell) else {"contents":"read"}
+    expected={"workflow_dispatch"} if is_grade(cell) else {"workflow_dispatch","workflow_call"}
+    if set(triggers)!=expected or spec["permissions"]!=allowed or set(spec["jobs"])!=set(limits(cell)):
+        raise ValueError("Unexpected trigger, permissions or jobs")
+    if not is_grade(cell):
+        fields={"wave","instance","policy","ticket","expected_sha","budget"}
+        call=triggers["workflow_call"]
+        dispatch=triggers["workflow_dispatch"]
+        guard=spec["jobs"]["study"]["if"]
+        if (set(call)!={"inputs","secrets"} or set(dispatch["inputs"])!=fields
+                or call["inputs"]!={field:{"type":"string","required":True} for field in fields}
+                or call["secrets"]!={"DEEPSEEK_API_KEY":{"required":True}}
+                or "github.event_name == 'workflow_dispatch'" not in guard or "github.sha == inputs.expected_sha" not in guard
+                or any(f"github.workflow_ref == '{REPO}/{path}@refs/heads/main'" not in guard
+                       for path in (AGENT,adaptive.WORKFLOW))):
+            raise ValueError("Unexpected reusable workflow interface or caller")
+    for name,j in spec["jobs"].items():
+        if (j["runs-on"]!="ubuntu-24.04" or j.get("strategy") or type(j["timeout-minutes"]) is not int
+                or not 0<j["timeout-minutes"]<=limits(cell)[name]):
+            raise ValueError("Workflow requires resources outside the reservation")
+
+
 def reviewed_head(cell, protocol):
     import yaml
     owner=json.loads(subprocess.run(["gh","api","user"],capture_output=True,check=True,timeout=60).stdout)["login"]
@@ -186,17 +210,12 @@ def reviewed_head(cell, protocol):
             "scripts/study_archive.py","requirements","experiments/archive-recipients/archive.pem",
             "experiments/tasks.json","experiments/context-tasks.json","experiments/adaptive-tasks.json"]
     guarded=shared+(["scripts/terminal_candidates.py","experiments/terminal-candidates.json","harness/checkpoint.py"]
-                    if is_grade(cell) else ["harness","scripts/infer.py","scripts/deepseek_model.py","scripts/decision_study.py"])
+                    if is_grade(cell) else ["harness","scripts/infer.py","scripts/deepseek_model.py","scripts/decision_study.py",
+                                            "scripts/adaptive_study.py","scripts/sample_runner.py","scripts/requests_fixture.py",
+                                            "tests/test_recovery.py","tests/test_execution.py","tests/test_runtime.py"])
     subprocess.run([*git,"diff","--quiet","HEAD","--",*guarded,"scripts/decision_study.py"],check=True)
     spec=yaml.safe_load(subprocess.check_output([*git,"show","HEAD:"+workflow(cell)]))
-    allowed={"contents":"read","actions":"read"} if is_grade(cell) else {"contents":"read"}
-    if (set(spec.get("on",spec.get(True,{})))!={"workflow_dispatch"}
-            or spec["permissions"]!=allowed or set(spec["jobs"])!=set(limits(cell))):
-        raise ValueError("Unexpected trigger, permissions or jobs")
-    for name,j in spec["jobs"].items():
-        if (j["runs-on"]!="ubuntu-24.04" or j.get("strategy") or type(j["timeout-minutes"]) is not int
-                or not 0<j["timeout-minutes"]<=limits(cell)[name]):
-            raise ValueError("Workflow requires resources outside the reservation")
+    check_workflow(spec,cell)
     trees=subprocess.check_output([*git,"ls-tree","-r",sha,"--",*guarded])
     spec_bytes=json.dumps(protocol["waves"][cell["wave"]],sort_keys=True,separators=(",",":")).encode()
     return sha,hashlib.sha256(trees+spec_bytes).hexdigest()

@@ -4,6 +4,7 @@ import hashlib
 import json
 from typing import Protocol
 from .adaptive import AdaptiveEvidence, EVIDENCE_POLICIES
+from .decision import RECOVERY_POLICIES, RecoveryView
 
 
 MASK_WINDOW = 10
@@ -137,6 +138,8 @@ def make_policy(name, model=None, record=None, *, window=MASK_WINDOW):
         return ObservationMasking(window)
     if name in EVIDENCE_POLICIES:
         return AdaptiveEvidence(name)
+    if name in RECOVERY_POLICIES:
+        return RecoveryView(name)
     if name in SUMMARY_LIMITS:
         return RollingSummary(model, record, window=window, max_tokens=SUMMARY_LIMITS[name])
     raise ValueError(f"Unknown context policy: {name}")

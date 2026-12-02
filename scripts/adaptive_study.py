@@ -1,4 +1,4 @@
-"""Budget, dispatch and archive the adaptive-evidence study on private hosted runners."""
+"""Budget, dispatch and archive the registered adaptive-evidence study."""
 import argparse
 from decimal import Decimal
 import hashlib
@@ -177,30 +177,33 @@ def github(path):
 def reviewed_revision(wave, selection):
     import yaml
     verify_implementation(selection,ROOT)
-    repo = json.loads(subprocess.run(["gh","repo","view",REPO,"--json","isPrivate,defaultBranchRef"],
+    repo = json.loads(subprocess.run(["gh","repo","view",REPO,"--json","nameWithOwner,defaultBranchRef,isFork"],
                                      check=True, capture_output=True,timeout=90).stdout)
-    if not repo["isPrivate"] or repo["defaultBranchRef"]["name"] != "main":
-        raise ValueError("Adaptive study requires private main")
+    if repo["nameWithOwner"] != REPO or repo["isFork"] or repo["defaultBranchRef"]["name"] != "main":
+        raise ValueError("Adaptive study requires the original repository main")
     if not any(s["name"] == "DEEPSEEK_API_KEY" for s in github("actions/secrets?per_page=100")["secrets"]):
         raise ValueError("Required model secret is unavailable")
     git = ["git","-C",str(ROOT)]
     sha = subprocess.check_output([*git,"rev-parse","HEAD"],text=True).strip()
     if github("git/ref/heads/main")["object"]["sha"] != sha:
-        raise ValueError("Local revision does not match private main")
+        raise ValueError("Local revision does not match registered main")
     if wave in ("train","ablation","confirm") and selection.get("discovery_revision",sha) != sha:
         raise ValueError("Cannot dispatch original research cells from a later implementation")
     spec = yaml.safe_load(subprocess.check_output([*git,"show",f"HEAD:{WORKFLOW}"]))
     jobs = spec["jobs"]
-    if (set(jobs) != set(base.JOB_LIMITS) or any(j["runs-on"] != "ubuntu-24.04" or j.get("strategy")
-            or type(j["timeout-minutes"]) != int or not 0 < j["timeout-minutes"] <= base.JOB_LIMITS[k] for k,j in jobs.items())
-            or spec["permissions"] != {"contents":"read"} or "secrets." in str(jobs["evaluation"]).lower()):
+    shared_path = ".github/workflows/decision-study.yml"
+    runner = yaml.safe_load(subprocess.check_output([*git,"show",f"HEAD:{shared_path}"]))["jobs"]["study"]
+    if (set(jobs) != {"study"} or jobs["study"].get("uses") != "./"+shared_path
+            or jobs["study"].get("secrets") != {"DEEPSEEK_API_KEY":"${{ secrets.DEEPSEEK_API_KEY }}"}
+            or runner["runs-on"]!="ubuntu-24.04" or runner.get("strategy") or runner["timeout-minutes"]!=19
+            or spec["permissions"] != {"contents":"read"}):
         raise ValueError("Unexpected runner, permissions or isolation in workflow")
     selpath = "experiments/adaptive-selection.json"
     tracked = subprocess.check_output([*git,"show",f"HEAD:{selpath}"])
     if json.loads(tracked) != selection:
         raise ValueError("Local choice is not the committed selection")
     subprocess.run([*git,"diff","--quiet","HEAD","--",*FROZEN_PATHS,"scripts/adaptive_study.py"],check=True)
-    entries = subprocess.check_output([*git,"ls-tree","-r",sha,"--",*FROZEN_PATHS])
+    entries = subprocess.check_output([*git,"ls-tree","-r",sha,"--",*FROZEN_PATHS,shared_path,"scripts/study_archive.py"])
     return sha, hashlib.sha256(entries + (selection.get("frozen_policy") if wave=="validation"
                                            else selection["discovery_policy"]).encode()).hexdigest()
 
@@ -250,7 +253,12 @@ def refresh(row):
     folder = STORE / str(run["id"])
     if not (folder/"collection.json").is_file() or not base.read(folder/"collection.json")["complete"]:
         collect(run, root=STORE, study="adaptive")
-    result = base.analyze(folder,row)
+    names = {job["name"] for job in base.read(folder/"github-jobs.json")["jobs"]}
+    if len(names)==1 and next(iter(names)) in {"study","study / study"}:
+        name = next(iter(names))
+        result = base.analyze(folder,row,job_limits={name:19},model_job=name)
+    else:
+        result = base.analyze(folder,row)
     if run["head_sha"] != row["sha"]:
         if result["model_calls"] or result["rounded_job_minutes"]:
             raise ValueError("Unexpected work at an unreviewed revision")

@@ -1,0 +1,207 @@
+name: Decision recovery study
+run-name: decision/${{ inputs.ticket }}/${{ inputs.policy }}/${{ inputs.instance }}
+on:
+  workflow_dispatch:
+    inputs:
+      wave: {description: Registered wave, required: true, type: string}
+      instance: {description: Registered public issue, required: true, type: string}
+      policy: {description: Registered arm, required: true, type: choice, options: [full, execution-recovery, decision-recovery]}
+      ticket: {description: Local budget reservation, required: true, type: string}
+      expected_sha: {description: Reviewed main commit, required: true, type: string}
+      budget: {description: Reserved CNY per agent, required: true, type: string}
+  workflow_call:
+    inputs:
+      wave: {required: true, type: string}
+      instance: {required: true, type: string}
+      policy: {required: true, type: string}
+      ticket: {required: true, type: string}
+      expected_sha: {required: true, type: string}
+      budget: {required: true, type: string}
+    secrets:
+      DEEPSEEK_API_KEY: {required: true}
+permissions:
+  contents: read
+concurrency:
+  group: decision-${{ inputs.ticket }}
+  cancel-in-progress: false
+env:
+  INSTANCE: ${{ inputs.instance }}
+  WAVE: ${{ inputs.wave }}
+  POLICY: ${{ inputs.policy }}
+  TICKET: ${{ inputs.ticket }}
+  ALLOCATION: ${{ inputs.budget }}
+  CONTEXT_STUDY: 'true'
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+  MSWEA_SILENT_STARTUP: '1'
+  PYTHONUTF8: '1'
+  LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+jobs:
+  study:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'CY-999/CodingHarness' &&
+      github.repository_owner == 'CY-999' && github.actor == 'CY-999' && github.triggering_actor == 'CY-999' &&
+      !github.event.repository.private && !github.event.repository.fork && github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1 && github.sha == inputs.expected_sha &&
+      (github.workflow_ref == 'CY-999/CodingHarness/.github/workflows/decision-study.yml@refs/heads/main' ||
+       github.workflow_ref == 'CY-999/CodingHarness/.github/workflows/adaptive-study.yml@refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 19
+    steps:
+      - name: Start inference deadline
+        run: |
+          umask 077
+          mkdir -m 700 "$RUNNER_TEMP/infer-private"
+          echo "INFER_END=$(($(date +%s)+660))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false, path: inference}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: '3.11.9'}
+      - name: Prepare registered instance
+        working-directory: inference
+        env:
+          CALLER_WORKFLOW: ${{ github.workflow_ref }}
+        run: |
+          umask 077
+          dir="$RUNNER_TEMP/infer-private"
+          mkdir -p inference-evidence "$dir/tmp"
+          exec >"$dir/setup.log" 2>&1
+          test -z "$(docker ps -aq)"
+          case "$CALLER_WORKFLOW" in
+            CY-999/CodingHarness/.github/workflows/decision-study.yml@refs/heads/main) protocol=scripts.decision_study ;;
+            CY-999/CodingHarness/.github/workflows/adaptive-study.yml@refs/heads/main) protocol=scripts.adaptive_study ;;
+            *) exit 1 ;;
+          esac
+          python -m "$protocol" check-input "$WAVE" "$INSTANCE" "$POLICY" "$TICKET" "$ALLOCATION"
+          image=$(python scripts/study_tasks.py "$INSTANCE" --study --image)
+          echo "TASK_IMAGE=$image" >> "$GITHUB_ENV"
+          python scripts/sample_runner.py inference-evidence/resources.csv >"$dir/sample.log" 2>&1 &
+          echo $! > "$dir/sample.pid"
+          left=$((INFER_END-$(date +%s)))
+          ((left>0))
+          timeout -k 2 "$left" bash -eu -o pipefail -c '
+            python -m venv "$1/venv"
+            "$1/venv/bin/python" -m pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements/inference.txt
+            docker pull --platform linux/amd64 "$2"
+          ' bash "$dir" "$image"
+      - name: Exercise container recovery before first discovery inference
+        if: github.workflow_ref == 'CY-999/CodingHarness/.github/workflows/decision-study.yml@refs/heads/main' && inputs.wave == 'discovery' && inputs.instance == 'scikit-learn__scikit-learn-14087' && inputs.policy == 'execution-recovery'
+        working-directory: inference
+        run: |
+          dir="$RUNNER_TEMP/infer-private"
+          exec >"$dir/recovery-fixture.log" 2>&1
+          test -n "$TASK_IMAGE"
+          left=$((INFER_END-$(date +%s)))
+          ((left>0))
+          TMPDIR="$dir/tmp" PYTHONPATH=tests GHA_RECOVERY_TEST_IMAGE="$TASK_IMAGE" \
+            timeout -k 3 "$left" "$dir/venv/bin/python" -m unittest -v test_recovery.DockerRecoveryIntegration
+          grep -Fxq OK "$dir/recovery-fixture.log"
+          test -z "$(docker ps -aq)"
+      - name: Run context agent
+        working-directory: inference
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          dir="$RUNNER_TEMP/infer-private"
+          left=$((INFER_END-$(date +%s)))
+          ((left>0))
+          TMPDIR="$dir/tmp" timeout -k 3 "$left" "$dir/venv/bin/python" scripts/infer.py "$INSTANCE" \
+            --runtime --visible-feedback --study-policy "$POLICY" --budget "$ALLOCATION" >"$dir/infer.log" 2>&1
+      - name: Close inference environment
+        if: always()
+        id: closed
+        working-directory: inference
+        run: |
+          dir="$RUNNER_TEMP/infer-private"
+          exec >"$dir/cleanup.log" 2>&1
+          if [[ -f "$dir/sample.pid" ]]; then kill "$(cat "$dir/sample.pid")" || true; fi
+          if [[ -n "${TASK_IMAGE:-}" ]] && docker image inspect "$TASK_IMAGE" >/dev/null 2>&1; then
+            ids=$(docker ps -aq --filter "ancestor=$TASK_IMAGE")
+            if [[ -n "$ids" ]]; then docker rm -f $ids; fi
+            docker image rm "$TASK_IMAGE"
+          fi
+          test -z "$(docker ps -aq)"
+      - name: Seal inference evidence
+        id: inf
+        if: always()
+        working-directory: inference
+        run: |
+          dir="$RUNNER_TEMP/infer-private"
+          mkdir -p inference-evidence/runner
+          for f in "$dir"/*.log; do [[ ! -f "$f" ]] || cp "$f" inference-evidence/runner/; done
+          python -m scripts.study_archive seal inference-evidence inference-evidence "$RUNNER_TEMP/sealed-inference"
+      - name: Verify and seal submitted prediction
+        id: pred
+        if: always() && steps.closed.outcome == 'success' && hashFiles('inference/prediction/prediction.jsonl') != ''
+        working-directory: inference
+        run: |
+          umask 077
+          python -m scripts.decision_study handoff "$INSTANCE" prediction/prediction.jsonl "$RUNNER_TEMP/handoff"
+          python -m scripts.study_archive seal prediction prediction "$RUNNER_TEMP/sealed-prediction"
+      - name: Clear inference files before scoring
+        id: clear
+        if: always() && steps.inf.outcome == 'success'
+        working-directory: inference
+        run: |
+          rm -rf -- inference-evidence prediction "$RUNNER_TEMP/infer-private"
+          test -z "$(docker ps -aq)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.inf.outcome == 'success'
+        with:
+          name: inference-evidence
+          path: ${{ runner.temp }}/sealed-inference/
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.pred.outcome == 'success'
+        with:
+          name: prediction
+          path: ${{ runner.temp }}/sealed-prediction/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Start independent scoring deadline
+        if: always() && !cancelled() && steps.clear.outcome == 'success' && steps.pred.outcome == 'success'
+        id: begin_score
+        run: echo "SCORE_END=$(($(date +%s)+480))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: always() && steps.begin_score.outcome == 'success'
+        id: eval_checkout
+        with:
+          persist-credentials: false
+          path: evaluation
+          ref: ${{ github.sha }}
+      - name: Score isolated submitted patch
+        id: score
+        if: always() && steps.eval_checkout.outcome == 'success'
+        working-directory: evaluation
+        run: |
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(docker ps -aq)"
+          ( cd "$RUNNER_TEMP/handoff" && sha256sum --check prediction.sha256 )
+          mkdir -m 700 "$RUNNER_TEMP/grade-home" "$RUNNER_TEMP/grade-temp"
+          left=$((SCORE_END-$(date +%s)))
+          ((left>0))
+          env -i HOME="$RUNNER_TEMP/grade-home" RUNNER_TEMP="$RUNNER_TEMP/grade-temp" \
+            PATH="$pythonLocation/bin:/usr/local/bin:/usr/bin:/bin" LD_LIBRARY_PATH="$pythonLocation/lib" \
+            LANG=C.UTF-8 GITHUB_ACTIONS=true RUNNER_OS=Linux GITHUB_SHA="$GITHUB_SHA" \
+            GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" CONTEXT_STUDY=true \
+            timeout -k 3 "$left" bash scripts/evaluate.sh "$INSTANCE" "$RUNNER_TEMP/handoff/prediction.jsonl" \
+            >"$RUNNER_TEMP/grade-console.log" 2>&1
+      - name: Seal official grading evidence
+        if: always() && steps.score.outcome != 'skipped'
+        id: grade
+        working-directory: evaluation
+        run: |
+          stage="$RUNNER_TEMP/grade-stage"
+          mkdir -p "$stage/evidence" "$stage/logs"
+          if [[ -d evidence ]]; then cp -a evidence/. "$stage/evidence/"; fi
+          if [[ -d logs/run_evaluation ]]; then mv logs/run_evaluation "$stage/logs/"; fi
+          if [[ -f "$RUNNER_TEMP/grade-console.log" ]]; then cp "$RUNNER_TEMP/grade-console.log" "$stage/evidence/console.log"; fi
+          python -m scripts.study_archive seal evaluation "$stage" "$RUNNER_TEMP/sealed-evaluation"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.grade.outcome == 'success'
+        with:
+          name: evaluation
+          path: ${{ runner.temp }}/sealed-evaluation/
+          if-no-files-found: error
+          retention-days: 3

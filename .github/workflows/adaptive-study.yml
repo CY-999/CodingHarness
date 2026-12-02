@@ -32,89 +32,16 @@ permissions:
 concurrency:
   group: adaptive-${{ inputs.ticket }}
   cancel-in-progress: false
-env:
-  INSTANCE: ${{ inputs.instance }}
-  CONTEXT_STUDY: 'true'
-  MSWEA_SILENT_STARTUP: '1'
-  PIP_DISABLE_PIP_VERSION_CHECK: '1'
-  PYTHONUTF8: '1'
-  LITELLM_LOCAL_MODEL_COST_MAP: 'True'
 jobs:
-  inference:
-    if: github.event.repository.private && github.run_attempt == 1 && github.sha == inputs.expected_sha
-    runs-on: ubuntu-24.04
-    timeout-minutes: 11
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
-        with:
-          python-version: '3.11.9'
-      - name: Verify registered experiment inputs
-        env:
-          WAVE: ${{ inputs.wave }}
-          POLICY: ${{ inputs.policy }}
-          TICKET: ${{ inputs.ticket }}
-          ALLOCATION: ${{ inputs.budget }}
-        run: python -m scripts.adaptive_study check-input "$WAVE" "$INSTANCE" "$POLICY" "$TICKET" "$ALLOCATION"
-      - name: Set up frozen runtime and task image
-        run: |
-          image=$(python scripts/study_tasks.py "$INSTANCE" --study --image)
-          echo "TASK_IMAGE=$image" >> "$GITHUB_ENV"
-          mkdir inference-evidence
-          python scripts/sample_runner.py inference-evidence/resources.csv > "$RUNNER_TEMP/sample.log" 2>&1 &
-          echo $! > "$RUNNER_TEMP/sample.pid"
-          python -m pip install --only-binary=:all: --require-hashes -r requirements/inference.txt
-          docker pull --platform linux/amd64 "$image"
-      - name: Run context agent
-        env:
-          POLICY: ${{ inputs.policy }}
-          ALLOCATION: ${{ inputs.budget }}
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-        run: python scripts/infer.py "$INSTANCE" --runtime --visible-feedback --study-policy "$POLICY" --budget "$ALLOCATION"
-      - name: Stop resource sampling and clean up
-        if: always()
-        run: |
-          if [[ -f "$RUNNER_TEMP/sample.pid" ]]; then kill "$(cat "$RUNNER_TEMP/sample.pid")" || true; fi
-          if [[ -n "${TASK_IMAGE:-}" ]] && docker image inspect "$TASK_IMAGE" >/dev/null 2>&1; then docker image rm "$TASK_IMAGE"; fi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: inference-evidence
-          path: inference-evidence/
-          retention-days: 3
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always() && hashFiles('prediction/prediction.jsonl') != ''
-        with:
-          name: prediction
-          path: prediction/prediction.jsonl
-          retention-days: 3
-  evaluation:
-    needs: inference
-    if: always() && !cancelled() && github.event.repository.private && github.run_attempt == 1 && github.sha == inputs.expected_sha && needs.inference.result != 'skipped'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
-        with:
-          python-version: '3.11.9'
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: prediction
-          path: prediction
-      - name: Score agent submission in a fresh environment
-        env:
-          EVAL_REQUESTS_SENSITIVITY: ${{ inputs.instance == 'psf__requests-3362' && 'true' || 'false' }}
-        run: bash scripts/evaluate.sh "$INSTANCE" prediction/prediction.jsonl
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: evaluation
-          path: |
-            evidence/
-            logs/run_evaluation/
-          retention-days: 3
+  study:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'CY-999/CodingHarness' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && !github.event.repository.fork && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.sha == inputs.expected_sha
+    uses: ./.github/workflows/decision-study.yml
+    with:
+      wave: ${{ inputs.wave }}
+      instance: ${{ inputs.instance }}
+      policy: ${{ inputs.policy }}
+      ticket: ${{ inputs.ticket }}
+      expected_sha: ${{ inputs.expected_sha }}
+      budget: ${{ inputs.budget }}
+    secrets:
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}

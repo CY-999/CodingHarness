@@ -3,6 +3,8 @@
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
+from decimal import Decimal
+import hashlib
 import time
 from typing import Protocol
 
@@ -11,6 +13,8 @@ from minisweagent.exceptions import Submitted
 
 from .context import ContextPolicy, FullHistory
 from .adaptive import AdaptiveEvidence, local_receipt
+from .decision import RecoveryView, decision_budget
+from .execution import ToolTimeout
 
 
 @dataclass(frozen=True)
@@ -101,13 +105,49 @@ class RuntimeAgent(DefaultAgent):
     def __init__(self, model: RuntimeModel, backend, *, checkpoint=None, capture=None,
                  context: ContextPolicy | None = None, record: Callable[[dict], None],
                  trajectory: Callable[[dict], None], **agent_config):
+        self.recovery_mode = isinstance(context,RecoveryView)
         super().__init__(RequestView(model, context or FullHistory()),
-                         ActionJournal(backend, checkpoint, self.emit, source_evidence=isinstance(context,AdaptiveEvidence)),
+                         ActionJournal(backend, checkpoint, self.emit,
+                                       source_evidence=isinstance(context,AdaptiveEvidence) or self.recovery_mode),
                          **agent_config)
         self.checkpoint, self.capture = checkpoint, capture
         self.record, self.trajectory = record, trajectory
         self.resume_state = None
         self.outcome = None
+        self.single_action = False
+        if self.recovery_mode:
+            if not checkpoint or not capture or not getattr(backend,"recovery_mode",False):
+                raise ValueError("Recovery requires structured Docker and a live checkpoint")
+            backend.recover_timeout = self._recover_timeout
+
+    def _time_left(self):
+        return self.config.wall_time_limit_seconds - (time.time() - self._start_time)
+
+    def _recover_timeout(self, event):
+        state = self.checkpoint.state
+        candidate = state.get("candidate") or {}
+        budget = self.model.budget_snapshot()
+        remaining = decision_budget(budget,self._time_left())
+        backend = self.env.backend
+        if (not self.single_action or state.get("workspace_recovery") or not state.get("pending_action")
+                or candidate.get("reason") != "completed_boundary" or not getattr(backend,"restore_source",None)
+                or state["identity"]["workspace_id"] != backend.container_id
+                or budget["unsettled"] or remaining["calls_left"] < 1 or remaining["seconds_left"] < 35
+                or Decimal(remaining["cny_left"]) < Decimal("0.017")):
+            event["recovery_refused"] = "No eligible single, funded, complete recovery boundary"
+            raise ToolTimeout(event["recovery_refused"])
+        stamp = candidate["workspace_stamp"]
+        if (stamp["head"] != state["identity"]["base_commit"] or
+                hashlib.sha256(candidate["patch"].encode()).hexdigest() != stamp["patch_sha256"]):
+            raise ToolTimeout("Unauthenticated source checkpoint")
+        old = backend.container_id
+        # Reset from controller-owned bytes. No command or partial filesystem from the
+        # interrupted invocation is replayed. The launcher verifies every stamp field.
+        restored = backend.restore_source(candidate, min(60,remaining["seconds_left"]-5))
+        if restored != stamp or self._time_left() < 1:
+            raise ToolTimeout("Restored workspace identity or remaining time could not be verified")
+        self.checkpoint.replace_workspace(old,backend.container_id,restored)
+        return self.checkpoint.state["workspace_recovery"]
 
     def emit(self, kind, **fields):
         self.record({"event": kind, "time_unix": time.time(), **fields})
@@ -144,7 +184,8 @@ class RuntimeAgent(DefaultAgent):
                          "tool_call_id": receipt["action"].get("tool_call_id"),
                          "execution_index": receipt.get("feedback", {}).get("execution_index")}
                         for action_id, receipt in actions.items()]
-            self.checkpoint.finalize(raw, capture=self.capture, submitted_patch=submission, evidence=evidence)
+            capture = None if self.recovery_mode and self.env.backend.uncertain_workspace else self.capture
+            self.checkpoint.finalize(raw, capture=capture, submitted_patch=submission, evidence=evidence)
         self.emit("task_finished", **self.outcome)
 
     def run_from_checkpoint(self, task, **kwargs):
@@ -192,6 +233,7 @@ class RuntimeAgent(DefaultAgent):
                 or any(not isinstance(a.get("command"), str) or not a["command"].strip() for a in actions)):
             raise ValueError("Invalid or duplicate action in model response")
         self.env.turn, self.env.ordinal = len(self.messages), 0
+        self.single_action = len(actions)==1
         if self.checkpoint:
             self.checkpoint.snapshot(self.messages, self.model.budget_snapshot(), runtime=self._counters())
         return super().execute_actions(message)
@@ -206,6 +248,8 @@ class RuntimeAgent(DefaultAgent):
                 self.trajectory(self.serialize(*extra_dicts))
                 raise
             self.messages[-1]["extra"]["workspace_patch_sha256"] = snap.stamp["patch_sha256"]
+            if self.recovery_mode:
+                self.messages[-1]["extra"]["decision_budget"] = decision_budget(self.model.budget_snapshot(),self._time_left())
             capture = lambda: snap
         data = self.serialize(*extra_dicts)
         self.trajectory(data)
