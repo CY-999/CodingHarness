@@ -134,12 +134,12 @@ Requests 的两份原预测遇到网络基础设施错误。修复提供隔离�
 
 | 实例 | 轮次 | 口径 | 补丁 SHA | 原判 | 本轮官方判定 | 目标 · 回归通过数 | 环境核验 | 用途 | 评分作业 / 分钟 | 传递作业 / 分钟 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| psf__requests-2317 | 1 | A | f94e952daf35 | infra_failure | unresolved | 8/8 · 132/133 | 缺少夹具 CA 信任 | 敏感性 | [46862929279](https://github.com/CY-999/CodingHarness/actions/runs/46862929279) / 3 | [46863012167](https://github.com/CY-999/CodingHarness/actions/runs/46863012167) / 1 |
-| psf__requests-2317 | 1 | B | 1722c0941a13 | infra_failure | unresolved | 8/8 · 132/133 | 缺少夹具 CA 信任 | 敏感性 | [46862929279](https://github.com/CY-999/CodingHarness/actions/runs/46862929279) / 3 | [46863012167](https://github.com/CY-999/CodingHarness/actions/runs/46863012167) / 1 |
-| astropy__astropy-14182 | 1 | A | 722fe71738de | unresolved | unresolved | 0/1 · 9/9 | 环境合格 | 敏感性 | [46863697208](https://github.com/CY-999/CodingHarness/actions/runs/46863697208) / 6 | [46863784461](https://github.com/CY-999/CodingHarness/actions/runs/46863784461) / 1 |
-| astropy__astropy-14182 | 1 | C | 82a8c825b0a6 | unresolved | unresolved | 0/1 · 9/9 | 环境合格 | 敏感性 | [46863697208](https://github.com/CY-999/CodingHarness/actions/runs/46863697208) / 6 | [46863784461](https://github.com/CY-999/CodingHarness/actions/runs/46863784461) / 1 |
-| psf__requests-2317 | 2 | A | f94e952daf35 | infra_failure | resolved | 8/8 · 133/133 | 环境合格 | 补齐原判 | [46868230615](https://github.com/CY-999/CodingHarness/actions/runs/46868230615) / 4 | [46868345287](https://github.com/CY-999/CodingHarness/actions/runs/46868345287) / 1 |
-| psf__requests-2317 | 2 | B | 1722c0941a13 | infra_failure | resolved | 8/8 · 133/133 | 环境合格 | 补齐原判 | [46868230615](https://github.com/CY-999/CodingHarness/actions/runs/46868230615) / 4 | [46868345287](https://github.com/CY-999/CodingHarness/actions/runs/46868345287) / 1 |
+| psf__requests-2317 | 1 | A | f94e952daf35 | infra_failure | unresolved | 8/8 · 132/133 | 缺少夹具 CA 信任 | 敏感性 | [46862929279](https://github.com/CY-999/PatchLedger/actions/runs/46862929279) / 3 | [46863012167](https://github.com/CY-999/PatchLedger/actions/runs/46863012167) / 1 |
+| psf__requests-2317 | 1 | B | 1722c0941a13 | infra_failure | unresolved | 8/8 · 132/133 | 缺少夹具 CA 信任 | 敏感性 | [46862929279](https://github.com/CY-999/PatchLedger/actions/runs/46862929279) / 3 | [46863012167](https://github.com/CY-999/PatchLedger/actions/runs/46863012167) / 1 |
+| astropy__astropy-14182 | 1 | A | 722fe71738de | unresolved | unresolved | 0/1 · 9/9 | 环境合格 | 敏感性 | [46863697208](https://github.com/CY-999/PatchLedger/actions/runs/46863697208) / 6 | [46863784461](https://github.com/CY-999/PatchLedger/actions/runs/46863784461) / 1 |
+| astropy__astropy-14182 | 1 | C | 82a8c825b0a6 | unresolved | unresolved | 0/1 · 9/9 | 环境合格 | 敏感性 | [46863697208](https://github.com/CY-999/PatchLedger/actions/runs/46863697208) / 6 | [46863784461](https://github.com/CY-999/PatchLedger/actions/runs/46863784461) / 1 |
+| psf__requests-2317 | 2 | A | f94e952daf35 | infra_failure | resolved | 8/8 · 133/133 | 环境合格 | 补齐原判 | [46868230615](https://github.com/CY-999/PatchLedger/actions/runs/46868230615) / 4 | [46868345287](https://github.com/CY-999/PatchLedger/actions/runs/46868345287) / 1 |
+| psf__requests-2317 | 2 | B | 1722c0941a13 | infra_failure | resolved | 8/8 · 133/133 | 环境合格 | 补齐原判 | [46868230615](https://github.com/CY-999/PatchLedger/actions/runs/46868230615) / 4 | [46868345287](https://github.com/CY-999/PatchLedger/actions/runs/46868345287) / 1 |
 
 Requests 最终复验的两臂均记录 pytest 通过 142 项、失败 1 项。上表的官方解决状态只采用已登记的目标和回归用例。
 

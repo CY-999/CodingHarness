@@ -89,7 +89,7 @@ class DecisionWorkflow(unittest.TestCase):
         self.assertEqual(step["env"]["CALLER_WORKFLOW"],"${{ github.workflow_ref }}")
         for source, module in [(decision_study.AGENT,"decision_study"),
                                (decision_study.adaptive.WORKFLOW,"adaptive_study")]:
-            ref = f"CY-999/CodingHarness/{source}@refs/heads/main"
+            ref = f"CY-999/PatchLedger/{source}@refs/heads/main"
             self.assertIn(ref,job["if"])
             self.assertIn(ref+") protocol=scripts."+module+" ;;",step["run"])
         self.assertIn("*) exit 1 ;;",step["run"])

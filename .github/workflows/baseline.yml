@@ -1,4 +1,6 @@
-name: Single-instance baseline
+# Historical development protocol from 6e5aa48. Its cross-job handoff contains raw predictions.
+# Public main uses benchmark.yml (arm A for the original baseline) and the sealed scoring workflow.
+name: Archived single-instance baseline
 on:
   workflow_dispatch:
     inputs:
@@ -31,7 +33,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: codingharness-baseline
+  group: patchledger-baseline
   cancel-in-progress: false
 env:
   INSTANCE: ${{ inputs.instance }}
@@ -41,7 +43,10 @@ env:
   LITELLM_LOCAL_MODEL_COST_MAP: 'True'
 jobs:
   inference:
-    if: github.run_attempt == 1 && !inputs.prediction_run && inputs.grading_input != 'candidate-prediction'
+    if: >-
+      github.event.repository.private && github.repository_id == '1478942632' && github.repository == 'CY-999/PatchLedger' &&
+      github.actor == 'CY-999' && github.triggering_actor == 'CY-999' && github.ref == 'refs/heads/main' &&
+      !github.event.repository.fork && github.run_attempt == 1 && !inputs.prediction_run && inputs.grading_input != 'candidate-prediction'
     runs-on: ubuntu-24.04
     timeout-minutes: 16
     steps:
@@ -110,7 +115,11 @@ jobs:
           retention-days: 1
   evaluation:
     needs: inference
-    if: always() && !cancelled() && (needs.inference.result == 'success' || (inputs.prediction_run && needs.inference.result == 'skipped'))
+    if: >-
+      always() && !cancelled() && github.event.repository.private && github.repository_id == '1478942632' &&
+      github.repository == 'CY-999/PatchLedger' && github.actor == 'CY-999' && github.triggering_actor == 'CY-999' &&
+      github.ref == 'refs/heads/main' && !github.event.repository.fork && github.run_attempt == 1 &&
+      (needs.inference.result == 'success' || (inputs.prediction_run && needs.inference.result == 'skipped'))
     permissions:
       contents: read
       actions: read

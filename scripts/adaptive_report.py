@@ -15,6 +15,7 @@ from harness.replay import ProxyTokenizer, replay, wire_messages
 from scripts.analyze_runs import resources
 from scripts.context_study import ROOT, STORE as HISTORICAL, diagnostics, read, save
 from scripts.deepseek_model import compact, peak_cost
+from scripts.repository import run_url
 from scripts.study_report import table
 from scripts.study_traces import analyze
 
@@ -407,7 +408,7 @@ def analyze_study():
 def render(data):
     rows=data["rows"]
     blocks=["# 自适应上下文逐题计量",
-            "train 中的 Full 和 Mask 来自冻结历史。validation 三臂均为本阶段真实运行。ablation、iteration 和 confirm 分列。"
+            "train 中的 Full 和 Mask 来自冻结历史。validation 三臂均独立运行。ablation、iteration 和 confirm 分列。"
             "费用按分项用量与服务端时段估算，时间单位为秒。低收益代理计命令与渲染反馈都相同、期间未识别到可能写入的重复。"
             "改写命令、换行范围、变动时间戳及以不同命令执行同一测试会漏计。写入识别也可能漏判，完全相同的重测仍可能承担确认作用。"]
     for wave in ("train","ablation","iteration","confirm","validation"):
@@ -415,7 +416,7 @@ def render(data):
         if not group: continue
         lines=[]
         for r in sorted(group,key=lambda x:(x["instance"],x["policy"])):
-            url=f"https://github.com/CY-999/CodingHarness/actions/runs/{r['run']}"
+            url=run_url(r['run'])
             lines.append([r["instance"],r["policy"],f"[{r['status']}]({url})",r["termination"],r["model_calls"],r["tool_calls"],
                           r.get("low_yield"),f'{fmt(r["input"])} / {fmt(r["output"])}',r["miss"],r["peak_prompt"],fmt(r["cny"]),fmt(r["fixed_offpeak_cny"]),
                           r["workflow_seconds"],r.get("first_changed"),r.get("candidate_bytes") if r["empty_patch"] else "—"])

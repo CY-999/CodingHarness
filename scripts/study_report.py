@@ -8,6 +8,12 @@ import re
 from statistics import median
 from zipfile import ZipFile
 
+if __package__:
+    from .repository import run_url
+else:
+    from repository import run_url
+
+
 ROOT = Path(__file__).resolve().parents[1]
 STORE = ROOT / "artifacts/context-study"
 OFFICIAL = {"resolved", "unresolved", "empty_patch"}
@@ -43,7 +49,7 @@ def score(row):
     if row is None:
         return "未派发"
     label = row.get("status") if row.get("state") == "finished" else "待对账"
-    return (f"[{label}](https://github.com/CY-999/CodingHarness/actions/runs/{row['run']})"
+    return (f"[{label}]({run_url(row['run'])})"
             if row.get("run") else label)
 
 
@@ -245,7 +251,7 @@ def render(result, traces, baseline, previous, new, store=STORE):
     by_run = {str(t["run"]):t for t in traces["runs"]}
     old = frozen_rows(baseline,previous)
     sections = ["# 上下文实验逐题计量",
-                "仅计当前冻结的探索性开发样本。链接指向各次私库运行。原始基线来自历史运行。同一新增题的 Full、Mask 共享本次 Runtime 与验收环境。"]
+                "表内记录冻结的探索性开发样本。运行链接对应原始 GitHub Actions 作业。原始基线取自历史运行，同一新增题的 Full 与 Mask 使用相同的 Runtime 和验收环境。"]
     base_pairs = [(old[i],cells.get(("runtime",i,"full"))) for i in previous]
     new_pairs = [(cells.get(("paired",i,"full")),cells.get(("paired",i,"mask"))) for i in new]
     base_table = []

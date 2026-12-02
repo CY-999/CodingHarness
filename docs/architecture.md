@@ -1,6 +1,6 @@
-# CodingHarness 架构与上游基线
+# PatchLedger 架构与上游基线
 
-正式系统以 mini-SWE-agent 2.4.6 执行循环为基础。Windows 控制器登记任务、预留总预算、调度 GitHub Actions 并回收加密证据。Ubuntu Runner 上的推理控制进程持有模型密钥；模型请求的命令在只包含公开基线提交的独立 Docker 容器内执行。Agent 退出后，交付器优先使用主动提交，也可以从可信终态选出补丁。随后关闭推理容器，在同一 Runner 的独立检出目录、进程环境和新容器中进行官方评分。[正式协议](../experiments/benchmark-protocol.md) · [预算与兜底交付](benchmark-delivery.md)
+PatchLedger 以 mini-SWE-agent 2.4.6 执行循环为基础。Windows 控制器登记任务、预留总预算、调度 GitHub Actions 并回收加密证据。Ubuntu Runner 上的推理控制进程持有模型密钥；模型请求的命令在只包含公开基线提交的独立 Docker 容器内执行。Agent 退出后，交付器优先使用主动提交，也可以从可信终态选出补丁。随后关闭推理容器，在同一 Runner 的独立检出目录、进程环境和新容器中进行官方评分。[正式协议](../experiments/benchmark-protocol.md) · [预算与兜底交付](benchmark-delivery.md)
 
 | 控制环节 | 实现与数据边界 |
 | --- | --- |
@@ -51,21 +51,19 @@ flowchart LR
 
 ## 预测和评分的边界
 
-推理控制进程持有模型密钥，工作目录和 Docker Socket 均不挂入任务容器。模型输出只能作为显式 Docker 环境的动作。评分作业仅接收单行预测，其三个字段为 `instance_id`、`model_name_or_path` 和 `model_patch`。独立评分作业按固定快照生成 `TestSpec`，从指定摘要拉取官方镜像，在新容器中应用预测补丁、执行官方脚本，再用官方日志解析器统计目标测试。预测模式仅从 Parquet 投影构建评测所需字段，Gold 模式才额外读取参考补丁。测试日志和评分产物只保存在私有验收侧。
+推理控制进程持有模型密钥，工作目录和 Docker Socket 均不挂入任务容器。模型输出只能作为显式 Docker 环境的动作。评分作业仅接收单行预测，其三个字段为 `instance_id`、`model_name_or_path` 和 `model_patch`。独立评分作业按固定快照生成 `TestSpec`，从指定摘要拉取官方镜像，在新容器中应用预测补丁、执行官方脚本，再用官方日志解析器统计目标测试。预测模式仅从 Parquet 投影构建评测所需字段，Gold 模式才额外读取参考补丁。测试日志与评分证据由验收端加密归档，公开报告仅引用经核对的汇总。
 
-独立启动器移除 SWE-bench 5.0.2 请求的 `SYS_ADMIN` 能力，禁止提权，默认关闭网络。Requests 的 Smoke 验收有一个例外。首次评分的容器使用 `network=none`，测试访问 `httpbin.org:80` 时 DNS 失败。复评使用仅在评分作业内可见的内部 Docker 网络，把同一主机名解析到独立的真实 httpbin 服务。镜像按摘要固定，网络无公网出口或宿主端口映射。推理容器仍保持断网。该复评改变了 HTTP 服务的部署位置；服务器实现版本及响应可能与公网部署不同。
+独立启动器移除 SWE-bench 5.0.2 请求的 `SYS_ADMIN` 能力，禁止提权，默认关闭网络。原始基线的 Requests 冒烟验收需要隔离的 HTTP 服务。首次评分的容器使用 `network=none`，测试访问 `httpbin.org:80` 时 DNS 失败。复评使用仅在评分作业内可见的内部 Docker 网络，把同一主机名解析到独立的真实 httpbin 服务。镜像按摘要固定，网络无公网出口或宿主端口映射。推理容器仍保持断网。该复评改变了 HTTP 服务的部署位置；服务器实现版本及响应可能与公网部署不同。
 
 补丁应用、测试脚本、解析器和评分函数均使用发行版代码。评测脚本记录依赖、镜像摘要、用时和每两秒采样的文件系统余量及宿主可用内存；两次采样之间的瞬时峰值无法由该记录确定。[评测入口](../scripts/evaluate.sh) · [容器启动策略](../scripts/official_evaluation.py) · [已通过 Gold 运行的依赖](../requirements/evaluation.txt) · [官方发行版](https://pypi.org/project/swebench/5.0.2/) · [httpbin 镜像](https://hub.docker.com/r/kennethreitz/httpbin)
 
 读取结果时，应同时查看官方汇总、逐题报告及测试输出。`resolved_ids` 标识通过的任务，`unresolved_ids` 可能包含测试失败，`error_ids` 需要结合运行日志定位。空补丁会进入 `empty_patch_ids`；官方跳过该题测试，不能据此宣称完成了补丁验收。评分作业成功退出与任务解决是两个独立指标。
 
-## 可验证的研发切入点
+## Runtime 扩展接口
 
-| 模块 | 可插入的位置 | 决定是否投入的证据 |
-|---|---|---|
-| Context Manager | 在模型请求边界生成本次发送的历史视图，保留完整的原始事件流和 tool-call 配对。 | 把提供方逐轮输入 Token 与渲染后的观测文本对齐，检查哪些旧片段再次被请求、哪些证据在后续修改或测试时被引用。单个回复的 `raw_output` 长度不能直接代表实际输入 Token。 |
-| 状态管理 | 将 `add_messages`、动作完成、补丁提交、容器退出作为事件。 | 比较轨迹末次已保存的步骤与容器文件状态，定位超时或中断时哪些输出无法恢复。 |
-| 工具系统 | 在 `Environment.execute` 的入口和返回处记录动作、目录、时长、退出码及观测标识。 | 区分同一命令无状态变化地重复执行、修改后必要复测，以及一条回复中多个工具调用带来的统计偏差。 |
-| 执行可靠性 | 在容器生命周期、HTTP 请求和实验收尾处设置独立限时、成本及清理边界。 | 上游 Docker `execute` 的超时约束本地 CLI 子进程；`cleanup` 异步启动。需结合实际记录区分模型错误、容器内进程残留、服务端超时以及评分基础设施异常。 |
-
-上表给出观察点和验证方法。是否进行历史压缩、工具重试或增量恢复，应由该基线的真实轨迹与后续受控对照实验决定。
+| 边界 | 扩展行为 | 验证依据 |
+| --- | --- | --- |
+| 模型请求 | `RequestView` 与上下文策略生成发送视图，保存原始事件和动作配对。预算管理器在已结算且前缀一致时使用提供方实测 Token。 | [上下文策略](context-policies.md) · [预算回放](budget-calibration.md) |
+| 工具与状态 | `StructuredDockerEnvironment` 采集退出状态和管道阶段。动作回执及检查点将模型可见的观测与当时工作树关联。 | [运行时接口](runtime.md) · [故障注入](runtime-validation.md) |
+| 容器恢复 | 遇到符合条件的超时，实验性恢复策略用已封存的工作树重建隔离容器；未完成的动作单独记录。 | [恢复机制](decision-runtime.md) · [开发集结果](decision-results.md) |
+| 交付与验收 | 模型退出后，交付器按冻结规则验证主动提交或可信终态候选。官方评分端在新的环境中验收所收到的预测。 | [终态门槛](benchmark-delivery.md) · [正式结果](benchmark-results.md) |

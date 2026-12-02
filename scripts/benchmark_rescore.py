@@ -15,6 +15,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from scripts import benchmark_study as study, context_study as base
 from scripts.decision_study import OWNER, REPO_ID, ledger_lock
 from scripts.runtime_check import REPO, ROOT, api
+from scripts.repository import ARCHIVE_NAMES, archive_identity_matches
 from scripts.study_archive import CERTS, KEYS, local_archive, openssl
 
 WORKFLOW=".github/workflows/benchmark-rescore.yml"
@@ -47,7 +48,7 @@ def original(instance, row, role):
     folder=study.STORE/str(row["run"])
     source=base.read(folder/"collection.json")["identity"]
     if (source["head_sha"]!=row["sha"] or source["workflow"]!=study.WORKFLOW or source["attempt"]!=1 or
-            source["repo"]!=REPO or row["instance"]!=instance or role not in ROLES):
+            source["repo"] not in ARCHIVE_NAMES or row["instance"]!=instance or role not in ROLES):
         raise ValueError("Unexpected source provenance")
     receipt=json.loads(file_data(folder,"inference-evidence.zip","delivery.json"))
     prefix="fallback/" if role=="fallback" else ""
@@ -80,8 +81,8 @@ def registration(instance,rows):
         if row.get("source") is None:
             folder=study.STORE/str(row["run"])
             capture=base.read(folder/"collection.json")
-            if (not capture["complete"] or capture["identity"]!={"repo":REPO,"run_id":row["run"],
-                    "workflow":study.WORKFLOW,"head_sha":row["sha"],"attempt":1}
+            if (not capture["complete"] or not archive_identity_matches(capture["identity"],{"repo":REPO,"run_id":row["run"],
+                    "workflow":study.WORKFLOW,"head_sha":row["sha"],"attempt":1})
                     or "prediction.zip" in capture["sha256"] or (folder/"prediction.zip").exists()):
                 raise ValueError("Undocumented or untrusted original submission")
             continue

@@ -14,8 +14,8 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from harness.checkpoint import _atomic, _locked
+from scripts.repository import ARCHIVE_NAMES, REPO, archive_identity_matches, original_repository
 
-REPO = "CY-999/CodingHarness"
 WORKFLOW = ".github/workflows/runtime-check.yml"
 GRADE_WORKFLOW = ".github/workflows/baseline.yml"
 NAMES = {"runtime-evidence", "official-evidence", "candidate-prediction"}
@@ -43,8 +43,8 @@ def api(path, **kwargs):
 
 def lookup(run_id, workflow=WORKFLOW):
     run = json.loads(api(f"actions/runs/{run_id}", stdout=subprocess.PIPE).stdout)
-    if (str(run["id"]) != run_id or run["repository"]["full_name"] != REPO
-            or run["head_repository"]["full_name"] != REPO or run["path"] != workflow
+    if (str(run["id"]) != run_id or not all(original_repository(run[k]) for k in ("repository","head_repository"))
+            or run["path"] != workflow
             or run["actor"]["login"].lower() != REPO.split("/")[0].lower()
             or run["event"] != "workflow_dispatch" or run["head_branch"] != "main" or run["run_attempt"] != 1):
         raise ValueError("Expected an owner-dispatched first attempt on the original repository main")
@@ -60,7 +60,7 @@ def grade_comparison(folder, source_id, conclusion):
     source = folder.parent / str(source_id)
     ledger = json.loads((source / "collection.json").read_bytes())
     identity = ledger["identity"]
-    if (not ledger["complete"] or identity["repo"] != REPO or identity["workflow"] != WORKFLOW
+    if (not ledger["complete"] or identity["repo"] not in ARCHIVE_NAMES or identity["workflow"] != WORKFLOW
             or identity["run_id"] != source_id or identity["attempt"] != 1):
         raise ValueError("Source must be the archived private candidate-producing runtime check")
     filename = "candidate-prediction.zip"
@@ -127,7 +127,7 @@ def collect(run, root=ROOT / "artifacts", *, source_id=None, study=False):
     with _locked(manifest):
         if manifest.exists():
             state = json.loads(manifest.read_bytes())
-            if state["identity"] != identity or state["complete"]:
+            if not archive_identity_matches(state["identity"], identity) or state["complete"]:
                 raise FileExistsError("Archive belongs to a different run or is already complete")
         else:
             if any(p.name != "collection.json.lock" for p in folder.iterdir()):

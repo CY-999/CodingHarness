@@ -22,7 +22,7 @@
 
 ## 离线覆盖和复现
 
-Windows 使用项目虚拟环境运行 `python -m scripts.decision_replay`。入口校验来源 manifest、推理归档 SHA-256、命令顺序、tool call ID 与返回码，检查每个相邻请求前缀以及控制臂原文。结果写入本地 `artifacts/decision-study/replay.json`，含逐轨迹摘要和首次触发位置。
+Windows 使用项目虚拟环境运行 `python -m research.recovery_replay`。入口校验来源 manifest、推理归档 SHA-256、命令顺序、tool call ID 与返回码，检查每个相邻请求前缀以及控制臂原文。结果写入本地 `artifacts/decision-study/replay.json`，含逐轨迹摘要和首次触发位置。
 
 | 观察量 | 历史回放 |
 | --- | ---: |

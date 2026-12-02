@@ -17,6 +17,7 @@ from scripts.adaptive_report import prediction_audit, sampled_resources
 from scripts.context_study import ROOT, diagnostics, duration, read, save
 from scripts.decision_study import LEDGER, PROTOCOL, STORE, candidate_stats, ticket
 from scripts.deepseek_model import compact, peak_cost, read_usage
+from scripts.repository import run_url
 from scripts.study_report import table
 
 
@@ -509,13 +510,13 @@ def markdown(data):
               "所有已完成的配对均核对首请求、任务镜像、模型参数、预算、主动预测与官方评分。"]
     sections+=["## 主动提交",table(["来源","实例","策略","官方状态","终态","模型 / 工具","输入 / 输出","命中 / 未命中",
                  "峰值输入","时段费用 ¥","统一低峰 ¥","工作流秒","恢复 / 超时","决策提示"],
-                 [[r.get("wave","历史 Full"),r["instance"],r["policy"],f"[{r['status']}](https://github.com/CY-999/CodingHarness/actions/runs/{r['run']})",
+                 [[r.get("wave","历史 Full"),r["instance"],r["policy"],f"[{r['status']}]({run_url(r['run'])})",
                    r["termination"],f"{r['model_calls']} / {r['tool_calls']}",f"{r['usage']['prompt_tokens']} / {r['usage']['completion_tokens']}",
                    f"{r['usage']['prompt_cache_hit_tokens']} / {r['usage']['prompt_cache_miss_tokens']}",r["peak_prompt"],r["cny"],r["fixed_offpeak_cny"],
                    r["seconds"],f"{r['recovered']} / {len(r['timeouts'])}",len(r["notes"])] for r in rows])]
     sections+=["## 独立候选验收",table(["实例","原运行","候选 SHA-256","原主动结果","候选评分","评分异常","Runner 分钟"],
               [[r["instance"],r["source"],r["sha256"],r["original_status"],
-                f"[{r['status']}](https://github.com/CY-999/CodingHarness/actions/runs/{r['run']})",
+                f"[{r['status']}]({run_url(r['run'])})",
                 r["audit"].get("failure_reason"),r["minutes"]] for r in data["candidates"]])]
     scored=[r for r in data["candidates"] if r["status"] in ("resolved","unresolved")]
     passed=[r for r in scored if r["status"]=="resolved"]

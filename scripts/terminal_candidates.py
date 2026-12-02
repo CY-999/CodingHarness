@@ -9,11 +9,10 @@ from zipfile import ZipFile
 
 from harness.checkpoint import CheckpointManager, export_candidate
 from scripts.study_tasks import lookup
+from scripts.repository import REPO, REPO_ID, original_repository
 
 ROOT=Path(__file__).resolve().parents[1]
 MANIFEST=ROOT/"experiments/terminal-candidates.json"
-REPO="CY-999/CodingHarness"
-REPO_ID=1478942632
 SOURCE_WORKFLOW=".github/workflows/adaptive-study.yml"
 PENDING_TIMEOUTS={46672588787,46676733582}
 
@@ -43,7 +42,7 @@ def origin(run, artifact, entry):
     require(run["id"]==rid and run["run_attempt"]==1 and run["event"]=="workflow_dispatch"
             and run["path"]==SOURCE_WORKFLOW and run["head_branch"]=="main" and run["head_sha"]==head
             and run["status"]=="completed" and run["actor"]["login"]=="CY-999"
-            and all(run[k]["id"]==REPO_ID and run[k]["full_name"]==REPO for k in ("repository","head_repository"))
+            and all(original_repository(run[k]) for k in ("repository","head_repository"))
             and run["display_title"]==f'adaptive/{entry["source_ticket"]}/{entry["policy"]}/{entry["instance_id"]}',
             "Source workflow identity mismatch")
     provenance=artifact["workflow_run"]

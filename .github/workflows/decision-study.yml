@@ -38,12 +38,12 @@ env:
 jobs:
   study:
     if: >-
-      github.event_name == 'workflow_dispatch' && github.repository == 'CY-999/CodingHarness' &&
+      github.event_name == 'workflow_dispatch' && github.repository == 'CY-999/PatchLedger' && github.repository_id == '1478942632' &&
       github.repository_owner == 'CY-999' && github.actor == 'CY-999' && github.triggering_actor == 'CY-999' &&
       !github.event.repository.private && !github.event.repository.fork && github.ref == 'refs/heads/main' &&
       github.run_attempt == 1 && github.sha == inputs.expected_sha &&
-      (github.workflow_ref == 'CY-999/CodingHarness/.github/workflows/decision-study.yml@refs/heads/main' ||
-       github.workflow_ref == 'CY-999/CodingHarness/.github/workflows/adaptive-study.yml@refs/heads/main')
+      (github.workflow_ref == 'CY-999/PatchLedger/.github/workflows/decision-study.yml@refs/heads/main' ||
+       github.workflow_ref == 'CY-999/PatchLedger/.github/workflows/adaptive-study.yml@refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 19
     steps:
@@ -67,8 +67,8 @@ jobs:
           exec >"$dir/setup.log" 2>&1
           test -z "$(docker ps -aq)"
           case "$CALLER_WORKFLOW" in
-            CY-999/CodingHarness/.github/workflows/decision-study.yml@refs/heads/main) protocol=scripts.decision_study ;;
-            CY-999/CodingHarness/.github/workflows/adaptive-study.yml@refs/heads/main) protocol=scripts.adaptive_study ;;
+            CY-999/PatchLedger/.github/workflows/decision-study.yml@refs/heads/main) protocol=scripts.decision_study ;;
+            CY-999/PatchLedger/.github/workflows/adaptive-study.yml@refs/heads/main) protocol=scripts.adaptive_study ;;
             *) exit 1 ;;
           esac
           python -m "$protocol" check-input "$WAVE" "$INSTANCE" "$POLICY" "$TICKET" "$ALLOCATION"
@@ -84,7 +84,7 @@ jobs:
             docker pull --platform linux/amd64 "$2"
           ' bash "$dir" "$image"
       - name: Exercise container recovery before first discovery inference
-        if: github.workflow_ref == 'CY-999/CodingHarness/.github/workflows/decision-study.yml@refs/heads/main' && inputs.wave == 'discovery' && inputs.instance == 'scikit-learn__scikit-learn-14087' && inputs.policy == 'execution-recovery'
+        if: github.workflow_ref == 'CY-999/PatchLedger/.github/workflows/decision-study.yml@refs/heads/main' && inputs.wave == 'discovery' && inputs.instance == 'scikit-learn__scikit-learn-14087' && inputs.policy == 'execution-recovery'
         working-directory: inference
         run: |
           dir="$RUNNER_TEMP/infer-private"

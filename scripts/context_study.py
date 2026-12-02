@@ -13,6 +13,7 @@ import time
 from zipfile import ZipFile
 
 from harness.checkpoint import _atomic, _locked
+from scripts.repository import archive_identity_matches
 from scripts.runtime_check import ROOT, REPO, api, collect, lookup
 
 WORKFLOW = ".github/workflows/context-study.yml"
@@ -93,8 +94,8 @@ def require_truncated_summaries(rows, root):
         meta = read(folder / "collection.json")
         with archive.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        if (not meta["complete"] or meta["identity"] != dict(repo=REPO, run_id=r["run"], workflow=WORKFLOW,
-                head_sha=r["sha"], attempt=1) or meta["sha256"].get(archive.name) != digest):
+        if (not meta["complete"] or not archive_identity_matches(meta["identity"], dict(repo=REPO, run_id=r["run"],
+                workflow=WORKFLOW, head_sha=r["sha"], attempt=1)) or meta["sha256"].get(archive.name) != digest):
             raise ValueError("Original summary archive provenance mismatch")
         with ZipFile(archive) as z:
             status = json.loads(z.read("status.json"))
@@ -195,8 +196,8 @@ def rescore_source(row, source, root):
     folder = root / str(source["run"])
     path = folder / "prediction.zip"
     meta = read(folder/"collection.json")
-    if (not meta["complete"] or meta["identity"] != dict(repo=REPO,run_id=source["run"],workflow=WORKFLOW,
-            head_sha=source["sha"],attempt=1) or hashlib.sha256(path.read_bytes()).hexdigest() != meta["sha256"][path.name]):
+    if (not meta["complete"] or not archive_identity_matches(meta["identity"],dict(repo=REPO,run_id=source["run"],
+            workflow=WORKFLOW,head_sha=source["sha"],attempt=1)) or hashlib.sha256(path.read_bytes()).hexdigest() != meta["sha256"][path.name]):
         raise ValueError("Source archive provenance mismatch")
     pred = json.loads(zip_text(path,"prediction.jsonl"))
     if (set(pred) != {"instance_id","model_name_or_path","model_patch"} or pred["instance_id"] != REQUESTS_CASE

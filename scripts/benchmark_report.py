@@ -13,6 +13,7 @@ from statistics import median
 from zipfile import Path as ZipPath, ZipFile
 
 from scripts.analyze_runs import resources
+from scripts.repository import REPO, archive_identity_matches, run_url
 from scripts.study_report import table
 
 
@@ -140,7 +141,8 @@ def paired_efficiency(cases):
 def audited_row(r):
     folder=STORE/str(r["run"])
     collection=read(folder/"collection.json")
-    if not collection["complete"] or collection["identity"]["run_id"]!=r["run"]:
+    expected = dict(repo=REPO, run_id=r["run"], head_sha=r["sha"], workflow=".github/workflows/benchmark.yml", attempt=1)
+    if not collection["complete"] or not archive_identity_matches(collection["identity"], expected):
         raise ValueError("Missing immutable archive receipt")
     for name,digest in collection["sha256"].items():
         with (folder/name).open("rb") as f:
@@ -431,7 +433,7 @@ def render(d):
         r=row["runs"].get(arm,{})
         score=row["outcomes"][key]
         run=row.get("primary_rescore_runs",{}).get(key,r.get("run"))
-        return f"[{score}](https://github.com/CY-999/CodingHarness/actions/runs/{run})" if run else score
+        return f"[{score}]({run_url(run)})" if run else score
     blocks.append(table(["实例","A","B","C","A+","A / B 模型调用","A / B 工具","A / B 时段费用 ¥","B 交付依据"],
                         [[c["instance"],cell(c,"A","A"),cell(c,"B","B"),c["outcomes"]["C"],c["outcomes"]["A+"],
                           *[" / ".join(str(c["runs"].get(a,{}).get(k,"—")) for a in ("A","B")) for k in
@@ -472,7 +474,7 @@ def rescore_table(d):
             jobs = []
             for kind in ("score","relay"):
                 usage = review["job_usage"].get(kind)
-                jobs.append(f"[{usage['run']}](https://github.com/CY-999/CodingHarness/actions/runs/{usage['run']}) / {usage['minutes']}"
+                jobs.append(f"[{usage['run']}]({run_url(usage['run'])}) / {usage['minutes']}"
                             if usage else "—")
             primary = case.get("primary_rescore_runs",{}).get(system) == review["score_run"]
             rows.append([case["instance"],review["attempt"],system,source["patch_sha256"][:12],case["original_outcomes"][system],

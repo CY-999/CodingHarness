@@ -13,7 +13,7 @@
 
 ### 执行与消融
 
-从仓库根目录运行 `python -m scripts.test`。真实推理入口是私库 **Single-instance baseline** 的 `reliable` profile。控制器另支持 `--runtime --uncalibrated`、`--no-checkpoints`、`--plain-tools` 与 `--visible-feedback`，分别控制预算校准、状态持久化、结构化采集与模型可见提示。默认只向私有证据流写结构化字段。全量历史策略、工具调用格式和阈值保持固定，便于单变量比较。
+从仓库根目录运行 `python -m scripts.test`。历史单实例实验使用 **Single-instance baseline** 的 `reliable` profile。该工作流保留原有私有仓库门禁；当前公开项目的正式配对实验另用冻结的手动工作流。[单实例工作流](../.github/workflows/baseline.yml) · [正式工作流](../.github/workflows/benchmark.yml)控制器另支持 `--runtime --uncalibrated`、`--no-checkpoints`、`--plain-tools` 与 `--visible-feedback`，分别控制预算校准、状态持久化、结构化采集与模型可见提示。默认只向私有证据流写结构化字段。全量历史策略、工具调用格式和阈值保持固定，便于单变量比较。
 
 结构化采集只在能识别的字面 Bash 末尾管道读取 `PIPESTATUS`，保留外层返回码和条件短路。复杂嵌套、模糊重定向或没有可靠归因的测试输出记为 unknown。单独保留各通道文本，交错写入时合并观测遵循 Docker 客户端收到数据的次序。Windows 上不执行轨迹中的命令。
 

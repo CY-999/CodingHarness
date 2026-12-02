@@ -41,6 +41,6 @@ SWE-Pruner 由 Agent 为本轮读取写出目标，再用轻量模型按目标�
 
 在项目根目录用 `python -m scripts.context_diagnosis <五个历史运行目录> --out <新的JSON文件>` 复算。本地原始逐轮结果为 `artifacts/context-study/frozen-window-sweep.json`，包含选后估算、线索、分类统计与策略耗时。脚本只读取推理侧数据。[离线诊断入口](../scripts/context_diagnosis.py)
 
-对新实验使用 `python -m harness.replay artifacts/context-study/<运行ID> --out <新的JSON文件>`，可直接读取私库归档中的 `inference-evidence.zip`。默认逐步重建当时的实际视图，核对压缩请求哈希、源前缀、协议和用量。摘要调用按服务端请求编号穿插在主调用之间并单列。回放只使用已存的摘要材料。显式传入另一个离线策略时，只有选后请求与当时发送的请求完全一致才可引用该次实测 Token。
+对新实验使用 `python -m harness.replay artifacts/context-study/<运行ID> --out <新的JSON文件>`，可直接读取操作者本地归档中的 `inference-evidence.zip`。默认逐步重建当时的实际视图，核对压缩请求哈希、源前缀、协议和用量。摘要调用按服务端请求编号穿插在主调用之间并单列。回放只使用已存的摘要材料。显式传入另一个离线策略时，只有选后请求与当时发送的请求完全一致才可引用该次实测 Token。
 
 两次真实 768 Token 摘要都因输出截断而未交接。后续在相同两题保留原提示及窗口，只把辅助输出上限提高到 2,048，三份完整摘要进入后续主请求。原配置与该探索性诊断分别计分和计费。[实际轨迹与结果](context-results.md)

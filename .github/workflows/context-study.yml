@@ -22,7 +22,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: codingharness-baseline
+  group: patchledger-baseline
   cancel-in-progress: false
 env:
   INSTANCE: ${{ inputs.instance }}
@@ -33,7 +33,10 @@ env:
   LITELLM_LOCAL_MODEL_COST_MAP: 'True'
 jobs:
   inference:
-    if: github.run_attempt == 1
+    if: >-
+      github.event.repository.private && github.repository_id == '1478942632' && github.repository == 'CY-999/PatchLedger' &&
+      github.actor == 'CY-999' && github.triggering_actor == 'CY-999' && github.ref == 'refs/heads/main' &&
+      !github.event.repository.fork && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 11
     steps:
@@ -77,7 +80,10 @@ jobs:
           retention-days: 3
   evaluation:
     needs: inference
-    if: always() && !cancelled() && github.run_attempt == 1 && needs.inference.result != 'skipped'
+    if: >-
+      always() && !cancelled() && github.event.repository.private && github.repository_id == '1478942632' &&
+      github.repository == 'CY-999/PatchLedger' && github.actor == 'CY-999' && github.triggering_actor == 'CY-999' &&
+      github.ref == 'refs/heads/main' && !github.event.repository.fork && github.run_attempt == 1 && needs.inference.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:

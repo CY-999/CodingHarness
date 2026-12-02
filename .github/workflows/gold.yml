@@ -3,11 +3,15 @@ on: workflow_dispatch
 permissions:
   contents: read
 concurrency:
-  group: codingharness-gold
+  group: patchledger-gold
   cancel-in-progress: false
 
 jobs:
   gold:
+    if: >-
+      github.repository_id == '1478942632' && github.repository == 'CY-999/PatchLedger' &&
+      github.actor == 'CY-999' && github.triggering_actor == 'CY-999' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1 && !github.event.repository.fork
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -19,14 +23,25 @@ jobs:
           python-version: '3.11.9'
       - name: Run official Gold evaluation
         timeout-minutes: 38
-        run: bash scripts/gold.sh
-      - name: Archive Gold-only evidence
+        run: |
+          umask 077
+          bash scripts/evaluate.sh --gold > "$RUNNER_TEMP/gold-console.log" 2>&1
+      - name: Seal Gold evaluation evidence
+        id: sealed
         if: always()
+        run: |
+          umask 077
+          stage="$RUNNER_TEMP/gold-evidence"
+          mkdir -m 700 "$stage"
+          for path in evidence logs "$RUNNER_TEMP/gold-console.log"; do
+            if [[ -e "$path" ]]; then mv -- "$path" "$stage/"; fi
+          done
+          python -m scripts.study_archive seal evaluation "$stage" "$RUNNER_TEMP/sealed-gold"
+      - name: Archive Gold-only evidence
+        if: always() && steps.sealed.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: infrastructure-gold-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            evidence/
-            logs/run_evaluation/
+          path: '${{ runner.temp }}/sealed-gold'
           retention-days: 1
           if-no-files-found: error

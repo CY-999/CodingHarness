@@ -32,11 +32,15 @@ def generate_keys():
     CERTS.mkdir(parents=True,exist_ok=True)
     role = "archive"
     key,cert = KEYS/(role+".key"),CERTS/(role+".pem")
+    if cert.exists() and not key.exists():
+        raise FileNotFoundError(f"The archive certificate is already registered. Reading its sealed artifacts requires the matching operator key at {key}.")
+    if key.exists() and not cert.exists():
+        raise FileNotFoundError(f"Restore the registered public certificate at {cert} for the existing archive key.")
     if not key.exists() and not cert.exists():
         with TemporaryDirectory(dir=KEYS) as tmp:
             k,c = Path(tmp)/"key",Path(tmp)/"cert"
             openssl("req","-x509","-newkey","rsa:3072","-nodes","-days","3650","-sha256",
-                    "-subj","/CN=CodingHarness "+role,"-keyout",k,"-out",c)
+                    "-subj","/CN=PatchLedger "+role,"-keyout",k,"-out",c)
             os.chmod(k,0o600)
             os.link(k,key)
             cert.write_bytes(c.read_bytes())

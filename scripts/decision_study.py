@@ -14,12 +14,11 @@ from zipfile import ZipFile
 from harness.checkpoint import _locked
 from scripts import adaptive_study as adaptive, context_study as base
 from scripts.runtime_check import REPO, ROOT, api, collect
+from scripts.repository import OWNER, REPO_ID, original_repository
 
 STORE = ROOT/"artifacts/decision-study"
 LEDGER = STORE/"ledger.json"
 PROTOCOL = ROOT/"experiments/decision-protocol.json"
-OWNER = "CY-999"
-REPO_ID = 1478942632
 API_CAP, RUNNER_CAP = Decimal("5"), 150
 AGENT = ".github/workflows/decision-study.yml"
 TERMINAL = ".github/workflows/terminal-candidates.yml"
@@ -145,7 +144,7 @@ def trusted_run(run, row):
     if (str(run["id"])!=str(row["run"]) or run["event"]!="workflow_dispatch" or run["head_branch"]!="main"
             or run["run_attempt"]!=1 or run["path"]!=workflow(row) or run["display_title"]!=run_name(row)
             or any(run[k]["login"]!=OWNER for k in ("actor","triggering_actor"))
-            or any(run[k]["id"]!=REPO_ID or run[k]["full_name"]!=REPO or run[k]["private"]
+            or any(not original_repository(run[k]) or run[k]["private"]
                    for k in ("repository","head_repository"))):
         raise ValueError("Unexpected workflow, actor, repository or cell")
 

@@ -1,0 +1,4 @@
+# Portable development environment. Linux experiment jobs use the separate locks.
+-r inference.in
+pyarrow==25.0.1
+PyYAML==6.0.4

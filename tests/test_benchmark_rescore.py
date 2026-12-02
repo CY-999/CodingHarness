@@ -165,7 +165,8 @@ class RescoreTests(unittest.TestCase):
                 z.writestr("prediction.jsonl",active)
                 if is_fallback:
                     z.writestr("fallback/prediction.jsonl",raw)
-            identity=dict(run_id=rid,head_sha=rec["source_sha"],workflow=rs.study.WORKFLOW,repo=rs.REPO,attempt=1)
+            archived_name="CY-999/CodingHarness" if rec["arm"]=="A" else rs.REPO
+            identity=dict(run_id=rid,head_sha=rec["source_sha"],workflow=rs.study.WORKFLOW,repo=archived_name,attempt=1)
             rs.base.save(folder/"collection.json",dict(complete=True,identity=identity,
                          sha256={p.name:rs.digest(p.read_bytes()) for p in folder.glob("*.zip")}))
         with patch.object(rs.study,"STORE",self.root), patch.object(rs.study,"pairs",return_value=[[(self.case,"A"),(self.case,"B")]]):

@@ -23,7 +23,7 @@ env:
 jobs:
   study:
     if: >-
-      github.event_name == 'workflow_dispatch' && github.repository == 'CY-999/CodingHarness' &&
+      github.event_name == 'workflow_dispatch' && github.repository == 'CY-999/PatchLedger' &&
       github.repository_id == '1478942632' && github.actor == 'CY-999' && github.triggering_actor == 'CY-999' &&
       !github.event.repository.private && !github.event.repository.fork && github.ref == 'refs/heads/main' &&
       github.run_attempt == 1 && github.sha == inputs.expected_sha

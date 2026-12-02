@@ -11,6 +11,7 @@ import subprocess
 from zipfile import ZipFile
 
 from scripts.runtime_check import REPO, ROOT
+from scripts.repository import REPO_ID
 from scripts.study_archive import KEYS, MEMBER, decrypt
 
 
@@ -21,7 +22,7 @@ def github(path):
 def collect(run_id):
     run=json.loads(github(f"/actions/runs/{run_id}"))
     repo=json.loads(github(""))
-    if (repo["id"]!=1478942632 or repo["private"] or repo["fork"] or run["head_repository"]["id"]!=repo["id"]
+    if (repo["id"]!=REPO_ID or repo["private"] or repo["fork"] or run["head_repository"]["id"]!=repo["id"]
             or run["path"]!=".github/workflows/benchmark-credit.yml" or run["head_branch"]!="main"
             or run["event"]!="workflow_dispatch" or run["actor"]["login"]!="CY-999" or run["triggering_actor"]["login"]!="CY-999"
             or run["run_attempt"]!=1 or run["conclusion"]!="success"):

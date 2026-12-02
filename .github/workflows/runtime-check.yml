@@ -3,7 +3,7 @@ on: workflow_dispatch
 permissions:
   contents: read
 concurrency:
-  group: codingharness-baseline
+  group: patchledger-baseline
   cancel-in-progress: false
 env:
   INSTANCE: pytest-dev__pytest-5103
@@ -13,7 +13,10 @@ env:
   LITELLM_LOCAL_MODEL_COST_MAP: 'True'
 jobs:
   fault-injection:
-    if: github.run_attempt == 1
+    if: >-
+      github.event.repository.private && github.repository_id == '1478942632' && github.repository == 'CY-999/PatchLedger' &&
+      github.actor == 'CY-999' && github.triggering_actor == 'CY-999' && github.ref == 'refs/heads/main' &&
+      !github.event.repository.fork && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:

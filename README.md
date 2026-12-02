@@ -1,53 +1,85 @@
-# CodingHarness
+# PatchLedger
 
-CodingHarness 是面向长程软件修复任务的 Agent Harness。它在 mini-SWE-agent 2.4.6 的决策循环外组织模型预算、Docker 工具反馈、工作树检查点和补丁交付，并使用 SWE-bench 5.0.2 独立验收。Windows 负责开发和离线复核，公开 GitHub Actions 的标准 Ubuntu x64 Runner 执行推理、容器测试与评分。[上游版本与许可证](upstream/SOURCE.md) · [架构与实现边界](docs/architecture.md)
+**Budget-Aware Runtime for Automated Code Repair**
 
-## 正式评测
+A coding agent can reach its step limit with a working repair in the container and still submit an empty patch. Built around mini-SWE-agent, PatchLedger tracks model spending, tool completion and workspace state. When a run ends, it can deliver a verified terminal patch for independent SWE-bench scoring.
 
-评测使用 SWE-bench Lite 中预先封存的 60 个实例。A 为原始循环，B 为 Reliable Runtime + Full Context，两臂分别独立推理。C 从 B 的同一条轨迹交付主动补丁或可信终态候选；A+ 为原始循环提供同类交付对照。所有主动成绩均单独保留。[预注册协议](experiments/benchmark-protocol.md) · [题单与镜像摘要](experiments/formal-tasks.json) · [研究报告](docs/benchmark-results.md) · [逐题结果](docs/benchmark-cases.md) · [机读数据](experiments/benchmark-results.json)
+On a preregistered 60-instance SWE-bench Lite subset, terminal delivery recovered **two additional solutions with zero additional model calls**. The same rule recovered the same two solutions for the upstream baseline. The complete PatchLedger system and the original baseline each solved **30 of the 60 registered instances**. [Formal results](docs/benchmark-results.md) · [Per-instance scores](docs/benchmark-cases.md) · [Documentation](docs/README.md)
 
-| 官方口径 | 封存 60 题中已确认解决 | 可判 58 题解决率 | 空补丁 |
-| --- | ---: | ---: | ---: |
-| A 原始基线 | 30/60 | 51.72% | 13/58 |
-| B Reliable Runtime | 28/60 | 48.28% | 21/58 |
-| C Reliable Runtime 加终态兜底 | 30/60 | 51.72% | 11/58 |
-| A+ 原始基线加同类兜底 | 32/60 | 55.17% | 6/58 |
+## Verify the results locally
 
-两题因涉及漏洞复现未启动，保留在原分母。C 和 A 各有 4 题由对方未解转为已解，净差为零。正式子集支持终态交付的增量作用，对完整系统超越原始基线尚无证据。
+From the repository root, run the public result check with Python 3.11. The second command tests the checkpoint implementation in a temporary Git repository. Both run offline using Git and the Python standard library.
 
-共完成 58 对独立推理。A 调用模型 1,396 次、执行工具 1,564 次，B 分别为 1,335 次和 1,482 次。按逐请求用量与实际时段费率，A、B 分别花费 ¥3.6078 和 ¥3.7197。C 在 10 份可信终态候选中新增解决 2 题，额外模型调用为零；对 A 使用相同交付规则，也从 7 份候选中恢复了相同的 2 题。
-
-## 系统如何运行
-
-1. DeepSeek 控制进程为每次请求预留调用、Token 和人民币额度。历史请求的实际 usage 校准下一轮未变前缀的长度估计。服务端返回后按缓存命中、未命中、输出分别结算。原始基线保留完整字节估算。[预算实现及校准误差](docs/budget-calibration.md)
-2. Agent 的命令进入固定镜像、断网、无宿主目录和凭证的 Docker 工作区。Reliable Runtime 记录命令、输出、退出状态和在途动作，在完整动作边界记录 Git 状态与差异摘要。[Runtime](docs/runtime.md) · [故障注入](docs/runtime-validation.md)
-3. 有主动提交回执时保留原始输出。特定预算或时间终止后，只有动作已完成、模型账本可核对、容器空闲、工作树复核通过且候选非空时才生成额外预测。交付发生在模型循环退出后。[终态交付规则及验证](docs/benchmark-delivery.md)
-4. 关闭推理容器后，在干净的评分环境中交接已经校验的预测。官方 Harness 使用冻结的测试、快照和镜像，逐题保留报告及实际应用的补丁。轨迹、用量和日志加密归档，本地汇总按运行 ID 与 SHA-256 追溯。[评测诊断](docs/evaluation-diagnosis.md)
-
-## 早期研究证据
-
-| 机制 | 开发集发现 |
-| --- | --- |
-| 用量驱动的预算校准 | 在 5 题的 100 个已发送请求上，平均绝对输入估算误差从 33,737 降至 4,398 Token。[校准实验](docs/budget-calibration.md) |
-| 上下文屏蔽与缓存 | 十题中，Observation Masking 减少 28.7% 输入 Token，缓存命中率从 96.05% 降至 56.17%，费用升至 Full 的 2.97 倍。[逐题研究](docs/context-results.md) |
-| 基于证据的上下文管理 | 六个独立开发实例上，Full 解决 4/6，Mask 与 Verified Evidence 各解决 2/6。完整历史被保留为正式默认策略。[算法与负面结果](docs/adaptive-results.md) |
-| 超时恢复和异常交付 | 恢复能在新的隔离容器里重建已封存工作树。六个开发实例的费用差由未触发恢复的一题主导。另有 10 份历史非空异常候选单独验收，4 份通过，覆盖 2 题。[开发实验](docs/decision-results.md) |
-
-## 复现与证据
-
-公开的 `experiments/benchmark-results.json` 包含全部实例、评分状态、用量、运行 ID、加密归档摘要和配对统计。以下代码可用 Python 3.11 重算各口径的逐题计数。
-
-```python
-import json
-from collections import Counter
-from pathlib import Path
-
-cases = json.loads(Path("experiments/benchmark-results.json").read_bytes())["cases"]
-for arm in ("A", "B", "C", "A+"):
-    print(arm, Counter(case["outcomes"][arm] for case in cases))
+```shell
+python -m scripts.verify_results
+python -m unittest discover -s tests -p test_checkpoint.py
 ```
 
-源码开发和本地测试使用 Python 3.11。Linux 推理及评分依赖分别记录在 `requirements/inference.txt` 和 `requirements/evaluation.txt`。本项目已配置的研发虚拟环境可运行 `python -m scripts.test`。持有研究归档的操作者可通过 `python -m scripts.replay_delivery` 回放开发期终态，再依次运行以下命令，按正式实验中的真实收据校验请求、交付、官方评分和费用。
+The public data includes all 60 instance IDs, delivery sources, patch hashes, official outcomes, model and tool counts, token usage, costs and GitHub Actions run IDs. The verifier works from this aggregate evidence. Replaying individual requests requires the access-controlled research archives. [Machine-readable results](experiments/benchmark-results.json) · [Registered task manifest](experiments/formal-tasks.json)
+
+## How the runtime works
+
+```mermaid
+flowchart LR
+    Issue["Public issue and base commit"] --> Agent["mini-SWE-agent loop"]
+    Agent --> Budget["Request budget and usage ledger"]
+    Budget --> API["DeepSeek API"]
+    API -->|response and usage| Agent
+    Agent -->|Bash action| Sandbox["Offline Docker workspace"]
+    Sandbox -->|output and exit status| Agent
+    Sandbox --> Checkpoint["Action receipts and workspace checkpoint"]
+    Agent -->|termination or submission| Delivery["Terminal delivery"]
+    Checkpoint --> Delivery
+    Delivery -->|prediction JSONL and digest| Score["SWE-bench in a fresh container"]
+    Score --> Report["Official per-instance verdict"]
+```
+
+- **Before a model request**, the controller reserves cost and tokens. Reliable Runtime uses the previous request’s measured input length when the new request preserves its prefix. Full Context remains the default. A complete response settles the ledger using the provider’s input, output and cache counters. [Budget implementation](harness/budget.py)
+- **During execution**, commands run inside a network-isolated, digest-pinned Linux container. The controller records tool completion, timeouts, pending actions and changes against the task’s base commit. The model credential stays in the inference controller. [Structured tool execution](harness/execution.py) · [Checkpoints](harness/checkpoint.py)
+- **At termination**, an explicit submission takes precedence, including an empty one. An eligible budget or time exit can deliver a nonempty candidate once the controller verifies the settled ledger, completed actions, idle container and matching workspace captures. The prediction retains its source and SHA-256. [Delivery implementation](harness/delivery.py) · [Frozen rules](docs/benchmark-delivery.md)
+- **For scoring**, the runner closes the inference container and hands the recorded prediction to a separate checkout and process environment. SWE-bench runs the official tests in a fresh container. Scoring data is available only on the evaluation side. [Formal workflow](.github/workflows/benchmark.yml) · [Scoring entry point](scripts/benchmark_score.sh)
+
+## Formal comparison
+
+The experiment froze mini-SWE-agent **2.4.6**, SWE-bench **5.0.2**, the Lite test snapshot and the model settings before running the cohort. A and B performed independent inference with `deepseek-flash` in non-thinking mode. A+ and C reuse A and B respectively. Two tasks involving vulnerability reproduction remained unexecuted and are included in the registered denominator. [Protocol](experiments/benchmark-protocol.md)
+
+| System | Inference and delivery | Confirmed / 60 registered | Resolved / 58 scored | Empty predictions / 58 |
+| --- | --- | ---: | ---: | ---: |
+| A | Original agent, explicit submission | 30/60 | 30/58 (51.72%) | 13 |
+| B | Reliable Runtime + Full Context, explicit submission | 28/60 | 28/58 (48.28%) | 21 |
+| C | B with terminal delivery | 30/60 | 30/58 (51.72%) | 11 |
+| A+ | A with the same delivery rule | 32/60 | 32/58 (55.17%) | 6 |
+
+C delivered ten additional predictions. Two passed official scoring. A+ delivered seven, with the same two successes, Django 11910 and 16910. C and A each solved four instances the other missed. In the 58 paired runs, the local context guard stopped A seven times and B zero times. [Paired statistics, termination counts and costs](docs/benchmark-results.md)
+
+| Inference resource | A | B |
+| --- | ---: | ---: |
+| Model calls / tool executions | 1,396 / 1,564 | 1,335 / 1,482 |
+| Input / output tokens | 15,651,244 / 287,196 | 17,505,979 / 299,895 |
+| Usage-priced API cost, CNY | 3.6078 | 3.7197 |
+
+B used 61 fewer model calls overall. On the eight instances where B terminated on a tool timeout, it made 139 fewer calls than A and solved none of those instances. Across the remaining 50, B made 78 more calls. The study used **¥7.3275** at the observed tariffs and **586 standard runner minutes**, including the balance check and three scoring-only reviews. [Run and usage records](experiments/benchmark-results.json)
+
+## Reproduce an experiment
+
+**Windows development.** With Python 3.11 and Git for Windows installed, run the following in PowerShell. Git for Windows supplies OpenSSL for the archive tests. The ordinary suite runs offline after installation.
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements/development.txt
+.\.venv\Scripts\python.exe -m scripts.test
+```
+
+**Linux runner.** The frozen runner uses Python 3.11.9 on Linux x86-64. Install the hash-locked inference dependencies in a virtual environment. Archive-backed checks and real-container fixtures use their corresponding local inputs.
+
+```shell
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install --only-binary=:all: --require-hashes -r requirements/inference.txt
+python -m scripts.test
+```
+
+**Rebuild from research archives.** With the original local evidence under `artifacts/benchmark-study/`, the audit checks individual requests, charges, tool receipts and delivery hashes. The report commands reconstruct the official outcomes, including each same-patch regrade. [Audit](scripts/benchmark_audit.py) · [Result aggregation](scripts/benchmark_report.py)
 
 ```shell
 python -m scripts.benchmark_audit
@@ -55,8 +87,20 @@ python -m scripts.benchmark_report --publish
 python -m scripts.benchmark_findings
 ```
 
-真实派发入口绑定本仓库的数值 ID、所有者、手动触发的 main 提交及阶段账本。操作者在 GitHub Repository Secrets 中设置 `DEEPSEEK_API_KEY`，使用 `benchmark-credit.yml` 查询可用余额，再用 `python -m scripts.benchmark_credit <run-id>` 验证加密回执。原注册首对入口为 `python -m scripts.benchmark_study drive --pairs 1 --parallel 2`，后续为 `python -m scripts.benchmark_study drive --pairs 60 --parallel 4`。调度器持久化票据，按可用预算启动完整配对。公开证书仅用于加密，原始证据复核需要操作者本地保存的解密私钥及 `artifacts/benchmark-study/`。已有账本按原票据续跑，不重复推理。
+**Live inference and official scoring.** The operator workflow is bound to the original repository ID and owner. It requires authenticated GitHub CLI access, the `DEEPSEEK_API_KEY` repository secret and the matching local archive key. On the reviewed `main` revision, set `CREDIT_RUN_ID` to the completed credit-preflight workflow run ID. The scheduler verifies the receipt, reserves complete pairs and reconciles existing tickets. Dispatching new pairs consumes API credit and runner time. [Credit preflight](.github/workflows/benchmark-credit.yml) · [Scheduler](scripts/benchmark_study.py) · [Evaluation dependencies](requirements/evaluation.txt)
 
-评分环境需要复验时，以原预测 JSONL 与补丁的 SHA-256 登记来源。评分 Runner 生成一次性接收公钥，操作者在本地加密原预测，第二个短作业只中转密文。评分作业验证原字节并加密归档验收证据。同题的两臂共用环境修复，历次官方报告和分钟均单独核销。已登记实例的入口为 `python -m scripts.benchmark_rescore drive <实例 ID>`。针对 Requests 历史客户端默认信任库的复验另加 `--environment requests-session-ca`，须先验证上一轮环境故障和两份原预测的来源。[复验登记](experiments/benchmark-rescores.json) · [评分工作流](.github/workflows/benchmark-rescore.yml)
+```shell
+python -m scripts.benchmark_credit "$CREDIT_RUN_ID"
+python -m scripts.benchmark_study drive --pairs 1 --parallel 2
+python -m scripts.benchmark_study drive --pairs 60 --parallel 4
+```
 
-此前的[原始基线](docs/baseline-results.md)、[上下文政策](docs/context-policies.md)、[前缀与验证证据](docs/adaptive-context.md)、[执行恢复](docs/decision-runtime.md)及各自协议保留在仓库中。
+The public formal workflow runs arm A for baseline reproduction. The standalone Gold workflow checks the official evaluator and publishes encrypted evidence. Earlier private-study workflows remain available as historical protocols. [Formal workflow](.github/workflows/benchmark.yml) · [Gold verification](.github/workflows/gold.yml)
+
+## Research and source provenance
+
+On five development trajectories covering 100 requests, usage-based calibration reduced mean absolute input-size estimation error from 33,737 to 4,398 tokens (87.0%). A separate ten-instance comparison informed the choice of Full Context. Observation masking cut input tokens by 28.7%, reduced cache hits from 96.05% to 56.17% and raised the metered cost to 2.97 times the Full Context cost. [Budget calibration](docs/budget-calibration.md) · [Context and cache study](docs/context-results.md) · [Adaptive context experiments](docs/adaptive-results.md)
+
+`harness/` contains the runtime, context policies and delivery mechanism. `scripts/` contains inference, scheduling and scoring entry points. The offline experiments live in `research/`. With the development archives, run `python -m research.context_replay` to compare context policies and `python -m research.recovery_replay` to check recovery and decision signals against historical actions. Frozen protocols and public results live in `experiments/`. [Context replay](research/context_replay.py) · [Recovery replay](research/recovery_replay.py)
+
+mini-SWE-agent supplies the agent loop, message and tool-call protocol, and original Docker backend. PatchLedger implements the budget manager, structured execution, checkpoints, terminal delivery, and experiment orchestration. SWE-bench supplies the official tests and grading logic. PatchLedger’s original code is MIT-licensed. Third-party software retains its own license, including the vendored mini-SWE-agent source. [PatchLedger license](LICENSE) · [Upstream revision and provenance](upstream/SOURCE.md) · [Upstream license](upstream/mini-swe-agent/LICENSE.md) · [Architecture](docs/architecture.md)

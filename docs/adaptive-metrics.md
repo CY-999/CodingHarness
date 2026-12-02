@@ -1,73 +1,73 @@
 # 自适应上下文逐题计量
 
-train 中的 Full 和 Mask 来自冻结历史。validation 三臂均为本阶段真实运行。ablation、iteration 和 confirm 分列。费用按分项用量与服务端时段估算，时间单位为秒。低收益代理计命令与渲染反馈都相同、期间未识别到可能写入的重复。改写命令、换行范围、变动时间戳及以不同命令执行同一测试会漏计。写入识别也可能漏判，完全相同的重测仍可能承担确认作用。
+train 中的 Full 和 Mask 来自冻结历史。validation 三臂均独立运行。ablation、iteration 和 confirm 分列。费用按分项用量与服务端时段估算，时间单位为秒。低收益代理计命令与渲染反馈都相同、期间未识别到可能写入的重复。改写命令、换行范围、变动时间戳及以不同命令执行同一测试会漏计。写入识别也可能漏判，完全相同的重测仍可能承担确认作用。
 
 ## train
 
 | 实例 | 策略 | 官方结果 | 终止 | 请求 | 工具 | 低收益代理 | 输入 / 输出 | 未命中输入 | 峰值输入 | 时段费用 ¥ | 统一低峰 ¥ | 端到端秒 | 相对规范视图首次改变工具观测的请求 | 空提交保全字节 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| django__django-11283 | full | [unresolved](https://github.com/CY-999/CodingHarness/actions/runs/46646918371) | Submitted | 16 | 20 | 0 | 117827 / 4942 | 6851 | 11969 | 0.02884 | 0.02884 | 271 | — | — |
-| django__django-11283 | mask | [unresolved](https://github.com/CY-999/CodingHarness/actions/runs/46646043715) | Submitted | 15 | 17 | 1 | 92284 / 4244 | 28924 | 8759 | 0.04717 | 0.04717 | 277 | 12 | — |
-| django__django-11283 | verified-evidence | [unresolved](https://github.com/CY-999/CodingHarness/actions/runs/46673805309) | Submitted | 20 | 21 | 1 | 166903 / 4515 | 8439 | 13625 | 0.02967 | 0.02967 | 266 | 3 | — |
-| mwaskom__seaborn-2848 | full | [resolved](https://github.com/CY-999/CodingHarness/actions/runs/46643860706) | Submitted | 30 | 30 | 0 | 308850 / 5350 | 14066 | 16921 | 0.04136 | 0.04136 | 403 | — | — |
-| mwaskom__seaborn-2848 | mask | [resolved](https://github.com/CY-999/CodingHarness/actions/runs/46645086416) | Submitted | 27 | 33 | 0 | 255439 / 4564 | 145999 | 14450 | 0.16644 | 0.16644 | 307 | 12 | — |
-| mwaskom__seaborn-2848 | verified-evidence | [empty_patch](https://github.com/CY-999/CodingHarness/actions/runs/46672588787) | ToolTimeout | 27 | 27 | 0 | 242862 / 4779 | 11822 | 16095 | 0.03556 | 0.03556 | 311 | 4 | 2150 |
-| pallets__flask-5063 | full | [unresolved](https://github.com/CY-999/CodingHarness/actions/runs/46639829766) | Submitted | 48 | 54 | 0 | 776600 / 12274 | 19864 | 27300 | 0.08409 | 0.08409 | 372 | — | — |
-| pallets__flask-5063 | mask | [unresolved](https://github.com/CY-999/CodingHarness/actions/runs/46640887398) | Submitted | 13 | 17 | 0 | 73254 / 2037 | 16550 | 7574 | 0.02583 | 0.02583 | 280 | 12 | — |
-| pallets__flask-5063 | verified-evidence | [empty_patch](https://github.com/CY-999/CodingHarness/actions/runs/46672608188) | LimitsExceeded | 50 | 54 | 0 | 796073 / 16651 | 16681 | 30178 | 0.09887 | 0.09887 | 396 | 38 | 2163 |
-| pytest-dev__pytest-8906 | full | [unresolved](https://github.com/CY-999/CodingHarness/actions/runs/46650522289) | Submitted | 18 | 22 | 0 | 159787 / 2942 | 10027 | 13492 | 0.02479 | 0.02479 | 285 | — | — |
-| pytest-dev__pytest-8906 | mask | [resolved](https://github.com/CY-999/CodingHarness/actions/runs/46649690704) | Submitted | 19 | 23 | 0 | 121555 / 2614 | 40147 | 8844 | 0.05223 | 0.05223 | 263 | 12 | — |
-| pytest-dev__pytest-8906 | verified-evidence | [unresolved](https://github.com/CY-999/CodingHarness/actions/runs/46674041511) | Submitted | 17 | 22 | 0 | 115854 / 2791 | 7054 | 10726 | 0.02039 | 0.02039 | 300 | 3 | — |
-| sphinx-doc__sphinx-8273 | full | [unresolved](https://github.com/CY-999/CodingHarness/actions/runs/46638919961) | Submitted | 15 | 15 | 0 | 83447 / 2253 | 5751 | 8949 | 0.01632 | 0.01632 | 298 | — | — |
-| sphinx-doc__sphinx-8273 | mask | [unresolved](https://github.com/CY-999/CodingHarness/actions/runs/46638148735) | Submitted | 18 | 18 | 0 | 94609 / 2322 | 34065 | 7028 | 0.04456 | 0.04456 | 260 | 12 | — |
-| sphinx-doc__sphinx-8273 | verified-evidence | [unresolved](https://github.com/CY-999/CodingHarness/actions/runs/46672574064) | Submitted | 10 | 10 | 0 | 39340 / 1188 | 3884 | 5723 | 0.00935 | 0.00935 | 282 | 2 | — |
-| sympy__sympy-13146 | full | [empty_patch](https://github.com/CY-999/CodingHarness/actions/runs/46642799862) | LimitsExceeded | 50 | 50 | 0 | 628250 / 8755 | 16027 | 22369 | 0.06329 | 0.06329 | 369 | — | 619 |
-| sympy__sympy-13146 | mask | [empty_patch](https://github.com/CY-999/CodingHarness/actions/runs/46641712786) | LimitsExceeded | 50 | 50 | 0 | 495177 / 13815 | 242761 | 17455 | 0.30307 | 0.30307 | 370 | 12 | 537 |
-| sympy__sympy-13146 | verified-evidence | [empty_patch](https://github.com/CY-999/CodingHarness/actions/runs/46673601905) | LimitsExceeded | 50 | 49 | 0 | 656697 / 12623 | 19514 | 26797 | 0.08275 | 0.08275 | 352 | 6 | 836 |
+| django__django-11283 | full | [unresolved](https://github.com/CY-999/PatchLedger/actions/runs/46646918371) | Submitted | 16 | 20 | 0 | 117827 / 4942 | 6851 | 11969 | 0.02884 | 0.02884 | 271 | — | — |
+| django__django-11283 | mask | [unresolved](https://github.com/CY-999/PatchLedger/actions/runs/46646043715) | Submitted | 15 | 17 | 1 | 92284 / 4244 | 28924 | 8759 | 0.04717 | 0.04717 | 277 | 12 | — |
+| django__django-11283 | verified-evidence | [unresolved](https://github.com/CY-999/PatchLedger/actions/runs/46673805309) | Submitted | 20 | 21 | 1 | 166903 / 4515 | 8439 | 13625 | 0.02967 | 0.02967 | 266 | 3 | — |
+| mwaskom__seaborn-2848 | full | [resolved](https://github.com/CY-999/PatchLedger/actions/runs/46643860706) | Submitted | 30 | 30 | 0 | 308850 / 5350 | 14066 | 16921 | 0.04136 | 0.04136 | 403 | — | — |
+| mwaskom__seaborn-2848 | mask | [resolved](https://github.com/CY-999/PatchLedger/actions/runs/46645086416) | Submitted | 27 | 33 | 0 | 255439 / 4564 | 145999 | 14450 | 0.16644 | 0.16644 | 307 | 12 | — |
+| mwaskom__seaborn-2848 | verified-evidence | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46672588787) | ToolTimeout | 27 | 27 | 0 | 242862 / 4779 | 11822 | 16095 | 0.03556 | 0.03556 | 311 | 4 | 2150 |
+| pallets__flask-5063 | full | [unresolved](https://github.com/CY-999/PatchLedger/actions/runs/46639829766) | Submitted | 48 | 54 | 0 | 776600 / 12274 | 19864 | 27300 | 0.08409 | 0.08409 | 372 | — | — |
+| pallets__flask-5063 | mask | [unresolved](https://github.com/CY-999/PatchLedger/actions/runs/46640887398) | Submitted | 13 | 17 | 0 | 73254 / 2037 | 16550 | 7574 | 0.02583 | 0.02583 | 280 | 12 | — |
+| pallets__flask-5063 | verified-evidence | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46672608188) | LimitsExceeded | 50 | 54 | 0 | 796073 / 16651 | 16681 | 30178 | 0.09887 | 0.09887 | 396 | 38 | 2163 |
+| pytest-dev__pytest-8906 | full | [unresolved](https://github.com/CY-999/PatchLedger/actions/runs/46650522289) | Submitted | 18 | 22 | 0 | 159787 / 2942 | 10027 | 13492 | 0.02479 | 0.02479 | 285 | — | — |
+| pytest-dev__pytest-8906 | mask | [resolved](https://github.com/CY-999/PatchLedger/actions/runs/46649690704) | Submitted | 19 | 23 | 0 | 121555 / 2614 | 40147 | 8844 | 0.05223 | 0.05223 | 263 | 12 | — |
+| pytest-dev__pytest-8906 | verified-evidence | [unresolved](https://github.com/CY-999/PatchLedger/actions/runs/46674041511) | Submitted | 17 | 22 | 0 | 115854 / 2791 | 7054 | 10726 | 0.02039 | 0.02039 | 300 | 3 | — |
+| sphinx-doc__sphinx-8273 | full | [unresolved](https://github.com/CY-999/PatchLedger/actions/runs/46638919961) | Submitted | 15 | 15 | 0 | 83447 / 2253 | 5751 | 8949 | 0.01632 | 0.01632 | 298 | — | — |
+| sphinx-doc__sphinx-8273 | mask | [unresolved](https://github.com/CY-999/PatchLedger/actions/runs/46638148735) | Submitted | 18 | 18 | 0 | 94609 / 2322 | 34065 | 7028 | 0.04456 | 0.04456 | 260 | 12 | — |
+| sphinx-doc__sphinx-8273 | verified-evidence | [unresolved](https://github.com/CY-999/PatchLedger/actions/runs/46672574064) | Submitted | 10 | 10 | 0 | 39340 / 1188 | 3884 | 5723 | 0.00935 | 0.00935 | 282 | 2 | — |
+| sympy__sympy-13146 | full | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46642799862) | LimitsExceeded | 50 | 50 | 0 | 628250 / 8755 | 16027 | 22369 | 0.06329 | 0.06329 | 369 | — | 619 |
+| sympy__sympy-13146 | mask | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46641712786) | LimitsExceeded | 50 | 50 | 0 | 495177 / 13815 | 242761 | 17455 | 0.30307 | 0.30307 | 370 | 12 | 537 |
+| sympy__sympy-13146 | verified-evidence | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46673601905) | LimitsExceeded | 50 | 49 | 0 | 656697 / 12623 | 19514 | 26797 | 0.08275 | 0.08275 | 352 | 6 | 836 |
 
 ## ablation
 
 | 实例 | 策略 | 官方结果 | 终止 | 请求 | 工具 | 低收益代理 | 输入 / 输出 | 未命中输入 | 峰值输入 | 时段费用 ¥ | 统一低峰 ¥ | 端到端秒 | 相对规范视图首次改变工具观测的请求 | 空提交保全字节 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| sphinx-doc__sphinx-8273 | stable-evidence | [unresolved](https://github.com/CY-999/CodingHarness/actions/runs/46675333148) | Submitted | 13 | 13 | 0 | 57266 / 1647 | 4402 | 6801 | 0.01205 | 0.01205 | 248 | 2 | — |
-| sympy__sympy-13146 | stable-evidence | [empty_patch](https://github.com/CY-999/CodingHarness/actions/runs/46675354476) | LimitsExceeded | 50 | 50 | 0 | 750140 / 14829 | 16317 | 27560 | 0.09031 | 0.09031 | 352 | 6 | 675 |
+| sphinx-doc__sphinx-8273 | stable-evidence | [unresolved](https://github.com/CY-999/PatchLedger/actions/runs/46675333148) | Submitted | 13 | 13 | 0 | 57266 / 1647 | 4402 | 6801 | 0.01205 | 0.01205 | 248 | 2 | — |
+| sympy__sympy-13146 | stable-evidence | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46675354476) | LimitsExceeded | 50 | 50 | 0 | 750140 / 14829 | 16317 | 27560 | 0.09031 | 0.09031 | 352 | 6 | 675 |
 
 ## iteration
 
 | 实例 | 策略 | 官方结果 | 终止 | 请求 | 工具 | 低收益代理 | 输入 / 输出 | 未命中输入 | 峰值输入 | 时段费用 ¥ | 统一低峰 ¥ | 端到端秒 | 相对规范视图首次改变工具观测的请求 | 空提交保全字节 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| sphinx-doc__sphinx-8273 | readiness-evidence | [unresolved](https://github.com/CY-999/CodingHarness/actions/runs/46678199756) | Submitted | 18 | 18 | 0 | 108431 / 2660 | 6799 | 10391 | 0.01947 | 0.01947 | 241 | 2 | — |
-| sympy__sympy-13146 | readiness-evidence | [empty_patch](https://github.com/CY-999/CodingHarness/actions/runs/46678215585) | LimitsExceeded | 50 | 50 | 0 | 539756 / 9254 | 14701 | 20585 | 0.06222 | 0.06222 | 344 | 10 | 467 |
+| sphinx-doc__sphinx-8273 | readiness-evidence | [unresolved](https://github.com/CY-999/PatchLedger/actions/runs/46678199756) | Submitted | 18 | 18 | 0 | 108431 / 2660 | 6799 | 10391 | 0.01947 | 0.01947 | 241 | 2 | — |
+| sympy__sympy-13146 | readiness-evidence | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46678215585) | LimitsExceeded | 50 | 50 | 0 | 539756 / 9254 | 14701 | 20585 | 0.06222 | 0.06222 | 344 | 10 | 467 |
 
 ## confirm
 
 | 实例 | 策略 | 官方结果 | 终止 | 请求 | 工具 | 低收益代理 | 输入 / 输出 | 未命中输入 | 峰值输入 | 时段费用 ¥ | 统一低峰 ¥ | 端到端秒 | 相对规范视图首次改变工具观测的请求 | 空提交保全字节 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| mwaskom__seaborn-2848 | full | [resolved](https://github.com/CY-999/CodingHarness/actions/runs/46676717299) | Submitted | 30 | 30 | 0 | 306366 / 5527 | 11966 | 16863 | 0.03996 | 0.03996 | 367 | — | — |
-| mwaskom__seaborn-2848 | verified-evidence | [empty_patch](https://github.com/CY-999/CodingHarness/actions/runs/46676733582) | ToolTimeout | 25 | 25 | 0 | 217723 / 3684 | 10747 | 15405 | 0.02962 | 0.02962 | 362 | 4 | 867 |
+| mwaskom__seaborn-2848 | full | [resolved](https://github.com/CY-999/PatchLedger/actions/runs/46676717299) | Submitted | 30 | 30 | 0 | 306366 / 5527 | 11966 | 16863 | 0.03996 | 0.03996 | 367 | — | — |
+| mwaskom__seaborn-2848 | verified-evidence | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46676733582) | ToolTimeout | 25 | 25 | 0 | 217723 / 3684 | 10747 | 15405 | 0.02962 | 0.02962 | 362 | 4 | 867 |
 
 ## validation
 
 | 实例 | 策略 | 官方结果 | 终止 | 请求 | 工具 | 低收益代理 | 输入 / 输出 | 未命中输入 | 峰值输入 | 时段费用 ¥ | 统一低峰 ¥ | 端到端秒 | 相对规范视图首次改变工具观测的请求 | 空提交保全字节 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| astropy__astropy-6938 | full | [resolved](https://github.com/CY-999/CodingHarness/actions/runs/46679820724) | Submitted | 17 | 19 | 0 | 86172 / 2122 | 6940 | 7824 | 0.01701 | 0.01701 | 288 | — | — |
-| astropy__astropy-6938 | mask | [resolved](https://github.com/CY-999/CodingHarness/actions/runs/46679838842) | Submitted | 13 | 16 | 0 | 58096 / 1696 | 12016 | 6421 | 0.01972 | 0.01972 | 296 | 12 | — |
-| astropy__astropy-6938 | verified-evidence | [resolved](https://github.com/CY-999/CodingHarness/actions/runs/46679858191) | Submitted | 18 | 21 | 0 | 109841 / 2132 | 6929 | 9334 | 0.01752 | 0.01752 | 290 | 3 | — |
-| django__django-16379 | full | [resolved](https://github.com/CY-999/CodingHarness/actions/runs/46683589856) | Submitted | 6 | 7 | 0 | 20073 / 687 | 3945 | 4195 | 0.00702 | 0.00702 | 514 | — | — |
-| django__django-16379 | mask | [resolved](https://github.com/CY-999/CodingHarness/actions/runs/46683829175) | Submitted | 7 | 8 | 0 | 24468 / 902 | 1428 | 4457 | 0.0055 | 0.0055 | 348 | — | — |
-| django__django-16379 | verified-evidence | [resolved](https://github.com/CY-999/CodingHarness/actions/runs/46684092795) | Submitted | 10 | 12 | 0 | 41269 / 1187 | 4149 | 5779 | 0.00964 | 0.00964 | 368 | 2 | — |
-| pylint-dev__pylint-7080 | full | [resolved](https://github.com/CY-999/CodingHarness/actions/runs/46682463389) | Submitted | 36 | 49 | 0 | 721987 / 6974 | 15811 | 28205 | 0.05783 | 0.05783 | 363 | — | — |
-| pylint-dev__pylint-7080 | mask | [empty_patch](https://github.com/CY-999/CodingHarness/actions/runs/46682476519) | LimitsExceeded | 50 | 57 | 0 | 835069 / 9533 | 205821 | 20655 | 0.25654 | 0.25654 | 340 | 12 | 0 |
-| pylint-dev__pylint-7080 | verified-evidence | [empty_patch](https://github.com/CY-999/CodingHarness/actions/runs/46682252069) | LimitsExceeded | 50 | 56 | 0 | 1052792 / 10881 | 26232 | 32607 | 0.09029 | 0.09029 | 341 | 3 | 0 |
-| scikit-learn__scikit-learn-14087 | full | [empty_patch](https://github.com/CY-999/CodingHarness/actions/runs/46681090561) | ToolTimeout | 3 | 5 | 0 | 11786 / 453 | 3466 | 5693 | 0.00544 | 0.00544 | 338 | — | 0 |
-| scikit-learn__scikit-learn-14087 | mask | [empty_patch](https://github.com/CY-999/CodingHarness/actions/runs/46681053070) | ToolTimeout | 4 | 4 | 0 | 12670 / 415 | 3966 | 4387 | 0.0058 | 0.0058 | 311 | — | 0 |
-| scikit-learn__scikit-learn-14087 | verified-evidence | [empty_patch](https://github.com/CY-999/CodingHarness/actions/runs/46681074375) | ToolTimeout | 6 | 7 | 0 | 25439 / 815 | 3679 | 6126 | 0.00737 | 0.00737 | 357 | 2 | 0 |
-| sphinx-doc__sphinx-10325 | full | [resolved](https://github.com/CY-999/CodingHarness/actions/runs/46686801194) | Submitted | 31 | 34 | 0 | 339049 / 4820 | 13673 | 17622 | 0.03946 | 0.03946 | 332 | — | — |
-| sphinx-doc__sphinx-10325 | mask | [empty_patch](https://github.com/CY-999/CodingHarness/actions/runs/46687309773) | LimitsExceeded | 50 | 54 | 0 | 510457 / 14745 | 210425 | 18053 | 0.27541 | 0.27541 | 352 | 12 | 3247 |
-| sphinx-doc__sphinx-10325 | verified-evidence | [empty_patch](https://github.com/CY-999/CodingHarness/actions/runs/46686376255) | LimitsExceeded | 50 | 55 | 0 | 940947 / 19075 | 18835 | 33258 | 0.11358 | 0.11358 | 383 | 3 | 2945 |
-| sympy__sympy-19254 | full | [unresolved](https://github.com/CY-999/CodingHarness/actions/runs/46685585874) | Submitted | 20 | 24 | 0 | 162399 / 3289 | 9951 | 12639 | 0.02616 | 0.02616 | 307 | — | — |
-| sympy__sympy-19254 | mask | [empty_patch](https://github.com/CY-999/CodingHarness/actions/runs/46685095743) | LimitsExceeded | 50 | 53 | 1 | 630498 / 17923 | 206306 | 19126 | 0.28648 | 0.28648 | 338 | 13 | 676 |
-| sympy__sympy-19254 | verified-evidence | [empty_patch](https://github.com/CY-999/CodingHarness/actions/runs/46685568498) | LimitsExceeded | 50 | 54 | 0 | 1016958 / 30997 | 16766 | 40896 | 0.16076 | 0.16076 | 462 | 3 | 4676 |
+| astropy__astropy-6938 | full | [resolved](https://github.com/CY-999/PatchLedger/actions/runs/46679820724) | Submitted | 17 | 19 | 0 | 86172 / 2122 | 6940 | 7824 | 0.01701 | 0.01701 | 288 | — | — |
+| astropy__astropy-6938 | mask | [resolved](https://github.com/CY-999/PatchLedger/actions/runs/46679838842) | Submitted | 13 | 16 | 0 | 58096 / 1696 | 12016 | 6421 | 0.01972 | 0.01972 | 296 | 12 | — |
+| astropy__astropy-6938 | verified-evidence | [resolved](https://github.com/CY-999/PatchLedger/actions/runs/46679858191) | Submitted | 18 | 21 | 0 | 109841 / 2132 | 6929 | 9334 | 0.01752 | 0.01752 | 290 | 3 | — |
+| django__django-16379 | full | [resolved](https://github.com/CY-999/PatchLedger/actions/runs/46683589856) | Submitted | 6 | 7 | 0 | 20073 / 687 | 3945 | 4195 | 0.00702 | 0.00702 | 514 | — | — |
+| django__django-16379 | mask | [resolved](https://github.com/CY-999/PatchLedger/actions/runs/46683829175) | Submitted | 7 | 8 | 0 | 24468 / 902 | 1428 | 4457 | 0.0055 | 0.0055 | 348 | — | — |
+| django__django-16379 | verified-evidence | [resolved](https://github.com/CY-999/PatchLedger/actions/runs/46684092795) | Submitted | 10 | 12 | 0 | 41269 / 1187 | 4149 | 5779 | 0.00964 | 0.00964 | 368 | 2 | — |
+| pylint-dev__pylint-7080 | full | [resolved](https://github.com/CY-999/PatchLedger/actions/runs/46682463389) | Submitted | 36 | 49 | 0 | 721987 / 6974 | 15811 | 28205 | 0.05783 | 0.05783 | 363 | — | — |
+| pylint-dev__pylint-7080 | mask | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46682476519) | LimitsExceeded | 50 | 57 | 0 | 835069 / 9533 | 205821 | 20655 | 0.25654 | 0.25654 | 340 | 12 | 0 |
+| pylint-dev__pylint-7080 | verified-evidence | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46682252069) | LimitsExceeded | 50 | 56 | 0 | 1052792 / 10881 | 26232 | 32607 | 0.09029 | 0.09029 | 341 | 3 | 0 |
+| scikit-learn__scikit-learn-14087 | full | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46681090561) | ToolTimeout | 3 | 5 | 0 | 11786 / 453 | 3466 | 5693 | 0.00544 | 0.00544 | 338 | — | 0 |
+| scikit-learn__scikit-learn-14087 | mask | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46681053070) | ToolTimeout | 4 | 4 | 0 | 12670 / 415 | 3966 | 4387 | 0.0058 | 0.0058 | 311 | — | 0 |
+| scikit-learn__scikit-learn-14087 | verified-evidence | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46681074375) | ToolTimeout | 6 | 7 | 0 | 25439 / 815 | 3679 | 6126 | 0.00737 | 0.00737 | 357 | 2 | 0 |
+| sphinx-doc__sphinx-10325 | full | [resolved](https://github.com/CY-999/PatchLedger/actions/runs/46686801194) | Submitted | 31 | 34 | 0 | 339049 / 4820 | 13673 | 17622 | 0.03946 | 0.03946 | 332 | — | — |
+| sphinx-doc__sphinx-10325 | mask | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46687309773) | LimitsExceeded | 50 | 54 | 0 | 510457 / 14745 | 210425 | 18053 | 0.27541 | 0.27541 | 352 | 12 | 3247 |
+| sphinx-doc__sphinx-10325 | verified-evidence | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46686376255) | LimitsExceeded | 50 | 55 | 0 | 940947 / 19075 | 18835 | 33258 | 0.11358 | 0.11358 | 383 | 3 | 2945 |
+| sympy__sympy-19254 | full | [unresolved](https://github.com/CY-999/PatchLedger/actions/runs/46685585874) | Submitted | 20 | 24 | 0 | 162399 / 3289 | 9951 | 12639 | 0.02616 | 0.02616 | 307 | — | — |
+| sympy__sympy-19254 | mask | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46685095743) | LimitsExceeded | 50 | 53 | 1 | 630498 / 17923 | 206306 | 19126 | 0.28648 | 0.28648 | 338 | 13 | 676 |
+| sympy__sympy-19254 | verified-evidence | [empty_patch](https://github.com/CY-999/PatchLedger/actions/runs/46685568498) | LimitsExceeded | 50 | 54 | 0 | 1016958 / 30997 | 16766 | 40896 | 0.16076 | 0.16076 | 462 | 3 | 4676 |
 
 ## 分组总量
 

@@ -1,5 +1,10 @@
 .venv/
 __pycache__/
+.pytest_cache/
+*.py[cod]
+*.key
+*.p12
+*.pfx
 .env
 .env.*
 artifacts/
@@ -7,4 +12,5 @@ evidence/
 inference-evidence/
 prediction/
 candidate-prediction/
+fallback-prediction/
 logs/

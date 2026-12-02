@@ -6,13 +6,13 @@
 
 | 实例 / 运行 | Agent 终止状态 | 官方结果 | 模型调用 / 工具动作 | 首次端到端秒 | 首次 Runner 分钟合计 | 磁盘增占 GiB，推理 / 评分 | 最低可用内存 GiB，推理 / 评分 |
 |---|---|---|---:|---:|---:|---:|---:|
-| [psf__requests-863](https://github.com/CY-999/CodingHarness/actions/runs/46602051354) | Submitted | resolved | 12 / 12 | 291 | 4.70 | 3.68 / 3.18 | 6.54 / 6.43 |
-| [pytest-dev__pytest-5103](https://github.com/CY-999/CodingHarness/actions/runs/46605564773) | ContextLimit | empty_patch | 31 / 31 | 319 | 5.20 | 3.57 / 3.22 | 6.46 / 6.43 |
-| [sphinx-doc__sphinx-7686](https://github.com/CY-999/CodingHarness/actions/runs/46606638306) | Submitted | unresolved | 15 / 18 | 276 | 4.45 | 3.86 / 3.50 | 6.47 / 6.42 |
-| [django__django-10914](https://github.com/CY-999/CodingHarness/actions/runs/46607472674) | Submitted | resolved | 16 / 24 | 262 | 4.27 | 3.83 / 3.42 | 6.36 / 6.47 |
-| [sympy__sympy-11400](https://github.com/CY-999/CodingHarness/actions/runs/46608332221) | Submitted | unresolved | 26 / 38 | 263 | 4.25 | 3.68 / 3.37 | 6.51 / 6.48 |
+| [psf__requests-863](https://github.com/CY-999/PatchLedger/actions/runs/46602051354) | Submitted | resolved | 12 / 12 | 291 | 4.70 | 3.68 / 3.18 | 6.54 / 6.43 |
+| [pytest-dev__pytest-5103](https://github.com/CY-999/PatchLedger/actions/runs/46605564773) | ContextLimit | empty_patch | 31 / 31 | 319 | 5.20 | 3.57 / 3.22 | 6.46 / 6.43 |
+| [sphinx-doc__sphinx-7686](https://github.com/CY-999/PatchLedger/actions/runs/46606638306) | Submitted | unresolved | 15 / 18 | 276 | 4.45 | 3.86 / 3.50 | 6.47 / 6.42 |
+| [django__django-10914](https://github.com/CY-999/PatchLedger/actions/runs/46607472674) | Submitted | resolved | 16 / 24 | 262 | 4.27 | 3.83 / 3.42 | 6.36 / 6.47 |
+| [sympy__sympy-11400](https://github.com/CY-999/PatchLedger/actions/runs/46608332221) | Submitted | unresolved | 26 / 38 | 263 | 4.25 | 3.68 / 3.37 | 6.51 / 6.48 |
 
-端到端时间取 GitHub 创建到完成的墙钟时间。Runner 时间为两个作业各自起止时长之和。磁盘与内存为约两秒采样；瞬时峰值可能更高。Requests 首次评分结果另存为 `infra_failure/network_unreachable`，表内最终结果来自对同一预测的复验。复验另耗 122 Runner 秒。全阶段 1494 Runner 秒（24.90 分钟）；按每作业向上取整估计 32 分钟，低于 120 分钟上限。没有独立读取账户账单金额。[复验作业](https://github.com/CY-999/CodingHarness/actions/runs/46604982244)
+端到端时间取 GitHub 创建到完成的墙钟时间。Runner 时间为两个作业各自起止时长之和。磁盘与内存为约两秒采样；瞬时峰值可能更高。Requests 首次评分结果另存为 `infra_failure/network_unreachable`，表内最终结果来自对同一预测的复验。复验另耗 122 Runner 秒。全阶段 1494 Runner 秒（24.90 分钟）；按每作业向上取整估计 32 分钟，低于 120 分钟上限。没有独立读取账户账单金额。[复验作业](https://github.com/CY-999/PatchLedger/actions/runs/46604982244)
 
 ## 模型与上下文
 
@@ -42,11 +42,11 @@
 
 以上步号中，涉及单条工具命令的使用工具序号，涉及整轮推理的使用模型轮数；原始轨迹保留二者关系。官方评分与开放侧诊断分目录归档，只汇总计数和错误类别。Smoke 的服务修复仅影响验收：在无公网出口的独立 Docker 网络内给 httpbin 部署 DNS 别名并做实际 HTTP 探测，未修改官方断言、跳过用例或重跑模型。
 
-## 对下一阶段的依据
+## 五题基线暴露的运行时问题
 
-1. **先校准上下文与费用的双重保护。** 本次五题单轮输入都随历史累积，工具观测的代理占比约 56%–67%。pytest 的中止来自本地保守估算。下一步应分别测量估算偏差、提供方真实输入长度和剩余预算；在离线回放中比较触发点，再决定是否需要压缩。全阶段约 94% 输入已命中提供方缓存，省下的 Token 数也不能直接换算成同等比例的人民币。
-2. **让工具反馈保留测试进程状态。** Requests、pytest 和 SymPy 均有命令管道末端成功而上游测试失败或未启动的情况。可先对照记录各子进程退出码、测试摘要及环境就绪条件，评估它们能否减少错误的成功判断。
-3. **区分重复观察和必要复核。** 五题均未发现逐字完全相同的整条命令。pytest 多次读取同一重写模块，其中包括不同位置的读取；两次相同失败观测才是更有针对性的冗余候选。Requests 的两次补丁读取分别对应上游要求的检查与提交。后续对照实验应保留修改前后差异、验证证据和 tool-call 配对。
-4. **分开持久化工作树进度与正式预测。** pytest 已修改文件却没有提交，说明消息检查点不能代表可恢复的容器状态。可研究在正常提交之前保存可审计的中间状态；正式预测仍应遵守预注册提交规则，不能事后从容器挑选补丁。
+- **预算估算。** 五题的输入随历史增长，工具观测约占代理 Token 的 56%–67%。pytest 在本地保守估算达到阈值时终止。约 94% 的输入命中提供方缓存，因此输入 Token 缩减比例不能单独预测费用。[用量校准回放](budget-calibration.md)
+- **工具反馈。** Requests、pytest 和 SymPy 均出现管道末端成功、上游测试失败或未启动的情况。后续的结构化观测分别记录外层退出码和可归因的管道阶段。[运行时故障验证](runtime-validation.md)
+- **重复观测。** 五题均未出现逐字相同的整条命令。pytest 对同一模块读取了不同代码段，也两次获得相同失败观测。Requests 的两次补丁读取分别承担检查和提交。比较冗余时需要保留动作目的与工作树版本。[上下文实证](context-results.md)
+- **未提交的工作树。** pytest 已修改文件却没有提交。检查点和正式预测需要分别记录；正式系统对完整终态实施独立的交付校验。[交付规则](benchmark-delivery.md)
 
-是否改善解决率、是否值得引入压缩或重试，需要后续独立样本和受控对照。本阶段没有实施这些算法改进。各次原始私有证据位于本地 `artifacts/<GitHub run ID>/`，逐轮汇总在 `artifacts/baseline-analysis.json`。在线 artifact 保留一天，本地归档独立留存。
+逐轮复算读取操作者归档 `artifacts/<run-id>/`，基线汇总位于 `artifacts/baseline-analysis.json`。原始 Actions artifact 的保留期为一天。[冻结任务与协议](../experiments/protocol.md)

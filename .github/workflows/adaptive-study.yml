@@ -34,7 +34,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   study:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'CY-999/CodingHarness' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && !github.event.repository.fork && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.sha == inputs.expected_sha
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'CY-999/PatchLedger' && github.repository_id == '1478942632' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && !github.event.repository.fork && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.sha == inputs.expected_sha
     uses: ./.github/workflows/decision-study.yml
     with:
       wave: ${{ inputs.wave }}
