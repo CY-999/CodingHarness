@@ -1,6 +1,8 @@
 """Drive and reconcile owner-only, sealed-artifact decision experiments on public main."""
 import argparse
+from contextlib import contextmanager, ExitStack
 from decimal import Decimal
+import errno
 import hashlib
 import json
 from pathlib import Path
@@ -209,6 +211,17 @@ def reviewed_head(cell, protocol):
     shared=[workflow(cell),"scripts/evaluate.sh","scripts/official_evaluation.py","scripts/study_tasks.py",
             "scripts/study_archive.py","requirements","experiments/archive-recipients/archive.pem",
             "experiments/tasks.json","experiments/context-tasks.json","experiments/adaptive-tasks.json"]
+    if cell["wave"]=="validation":
+        manifest="experiments/decision-tasks.json"
+        selection_path="experiments/decision-selection.json"
+        frozen=json.loads(subprocess.check_output([*git,"show","HEAD:"+selection_path]))
+        if frozen["frozen_policy"] not in POLICIES-{"full"} or cell["policy"] not in {"full",frozen["frozen_policy"]}:
+            raise ValueError("Independent arm differs from the frozen decision")
+        for name,digest in frozen["implementation_sha256"].items():
+            content=subprocess.check_output([*git,"cat-file","blob","HEAD:"+name])
+            if hashlib.sha256(content).hexdigest()!=digest:
+                raise ValueError("Frozen algorithm differs at "+name)
+        shared.extend((manifest,selection_path))
     guarded=shared+(["scripts/terminal_candidates.py","experiments/terminal-candidates.json","harness/checkpoint.py"]
                     if is_grade(cell) else ["harness","scripts/infer.py","scripts/deepseek_model.py","scripts/decision_study.py",
                                             "scripts/adaptive_study.py","scripts/sample_runner.py","scripts/requests_fixture.py",
@@ -299,13 +312,33 @@ def refresh(row):
     print(f"Archived {row['run']} {row['wave']} {row['status']}",flush=True)
 
 
+@contextmanager
+def ledger_lock(path, *, timeout=120):
+    """Wait only for another local controller's nonblocking sidecar lock."""
+    deadline=time.monotonic()+timeout
+    with ExitStack() as stack:
+        while True:
+            try:
+                stack.enter_context(_locked(path))
+                break
+            except OSError as exc:
+                # msvcrt.locking reports EACCES. An open() permission failure has a filename.
+                if exc.filename is not None or exc.errno not in (errno.EACCES,errno.EAGAIN,errno.EWOULDBLOCK):
+                    raise
+                remaining=deadline-time.monotonic()
+                if remaining<=0:
+                    raise TimeoutError(f"Decision ledger busy for {timeout:g} seconds") from exc
+                time.sleep(min(.5,remaining))
+        yield
+
+
 def drive(wave,parallel=2,limit=None,once=False):
     STORE.mkdir(parents=True,exist_ok=True)
     initial={r["ticket"] for r in base.read(LEDGER)} if LEDGER.exists() else set()
     failures=0
     while True:
         try:
-            with _locked(LEDGER):
+            with ledger_lock(LEDGER):
                 rows=base.read(LEDGER) if LEDGER.exists() else []
                 for r in rows:
                     if r["state"]!="finished":

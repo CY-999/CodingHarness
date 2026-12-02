@@ -7,10 +7,14 @@ import runpy
 import tarfile
 from unittest.mock import patch
 
-from docker.models.containers import Container, ContainerCollection
+if __package__:
+    from .study_tasks import lookup
+else:
+    from study_tasks import lookup
 
 
 def main():
+    from docker.models.containers import Container, ContainerCollection
     # 5.0.2 requests SYS_ADMIN for browser benchmarks. The pinned Python Lite
     # tasks do not need it. Leave test scripts, patch handling and grading alone.
     create_container = ContainerCollection.create
@@ -65,9 +69,8 @@ def main():
                 options["dns_opt"] = ["timeout:1", "attempts:1"]
         wheelhouse = os.environ.get("EVAL_WHEELHOUSE")
         if wheelhouse:
-            wheelhouse_tasks = {"pytest-dev__pytest-5103", "pytest-dev__pytest-8906", "django__django-16379",
-                               "pallets__flask-5063", "pylint-dev__pylint-7993"}
-            if os.environ["INSTANCE"] not in wheelhouse_tasks or network != "none":
+            task = lookup(os.environ["INSTANCE"],study=os.environ.get("CONTEXT_STUDY")=="true",evaluation_metadata=True)
+            if not task["wheel_lock"] or network != "none":
                 raise ValueError("Unexpected offline wheelhouse configuration")
             options["environment"] = {"PIP_NO_INDEX": "1", "PIP_FIND_LINKS": "/tmp/codingharness-wheels"}
         container = create_container(collection, image, **options, network_mode=network,

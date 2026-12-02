@@ -1,9 +1,14 @@
 import hashlib
 import json
 from copy import deepcopy
+from concurrent.futures import ThreadPoolExecutor
+import errno
 from pathlib import Path
 import tempfile
+from threading import Event
+import time
 import unittest
+from unittest.mock import patch
 
 import yaml
 
@@ -11,6 +16,41 @@ from scripts import context_study, decision_study
 
 
 class DecisionWorkflow(unittest.TestCase):
+    def test_contending_controller_waits_for_original_intent(self):
+        with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(max_workers=1) as pool:
+            ledger=Path(tmp)/"ledger.json"
+            busy=Event()
+            sleep=time.sleep
+            def wait(seconds):
+                busy.set()
+                sleep(seconds)
+            def contender():
+                with decision_study.ledger_lock(ledger,timeout=5):
+                    return ledger.read_text()
+            with patch.object(decision_study.time,"sleep",side_effect=wait):
+                with decision_study._locked(ledger):
+                    second=pool.submit(contender)
+                    self.assertTrue(busy.wait(3))
+                    ledger.write_text("persisted original dispatch")
+                self.assertEqual(second.result(timeout=5),"persisted original dispatch")
+
+    def test_lock_deadline_and_body_failures_do_not_repeat_dispatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger=Path(tmp)/"ledger.json"
+            with decision_study._locked(ledger), self.assertRaisesRegex(TimeoutError,"ledger busy"):
+                with decision_study.ledger_lock(ledger,timeout=0):
+                    self.fail("Acquired a busy lock")
+            with patch.object(decision_study,"_locked",wraps=decision_study._locked) as acquire:
+                with self.assertRaises(PermissionError):
+                    with decision_study.ledger_lock(ledger):
+                        raise PermissionError(errno.EACCES,"protected I/O failure")
+                self.assertEqual(acquire.call_count,1)
+            with patch.object(decision_study,"_locked",side_effect=PermissionError(errno.EACCES,"open",str(ledger))) as acquire:
+                with self.assertRaises(PermissionError):
+                    with decision_study.ledger_lock(ledger):
+                        self.fail("Opened an inaccessible ledger")
+                self.assertEqual(acquire.call_count,1)
+
     def test_manual_single_job_artifact_and_credential_boundaries(self):
         workflow = yaml.safe_load((decision_study.ROOT / decision_study.AGENT).read_bytes())
         self.assertEqual(set(workflow.get(True, workflow.get("on"))), {"workflow_dispatch","workflow_call"})

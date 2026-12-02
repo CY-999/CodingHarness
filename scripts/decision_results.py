@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 from statistics import median
+import subprocess
 from zipfile import ZipFile
 
 from harness.context import make_policy
@@ -22,6 +23,9 @@ from scripts.study_report import table
 SCORED = {"resolved", "unresolved", "empty_patch"}
 METRICS = ("model_calls", "tool_calls", "cny")
 OLD_STORES = tuple(ROOT/"artifacts"/s for s in ("context-study", "adaptive-study"))
+ALGORITHM_FILES = ("harness/budget.py","harness/checkpoint.py","harness/context.py","harness/decision.py",
+                   "harness/execution.py","harness/git_capture.py","harness/runtime.py","scripts/infer.py",
+                   "scripts/deepseek_model.py")
 
 
 def check(condition, message):
@@ -41,6 +45,45 @@ def verify_files(folder, row):
 
 def lines(z, name):
     return [json.loads(line) for line in z.read(name).splitlines()] if name in z.namelist() else []
+
+
+def official_candidate(folder,row):
+    result=candidate_stats(folder,row)
+    check(result["status"]==row["status"] and row["model_calls"]==0,"Candidate grade differs")
+    if result["status"] not in ("resolved","unresolved"):
+        outcome={}
+        diagnostic={}
+        path=folder/"evaluation.zip"
+        if path.is_file():
+            with ZipFile(path) as z:
+                if "evidence/outcome.json" in z.namelist():
+                    outcome=json.loads(z.read("evidence/outcome.json"))
+                    check(outcome["instance_id"]==row["instance"],"Unscored outcome refers to another instance")
+                prefix=f"logs/run_evaluation/prediction-{row['run']}-1/runtime-candidate/{row['instance']}/"
+                if prefix+"run_instance.log" in z.namelist():
+                    log=z.read(prefix+"run_instance.log").decode("utf8","replace")
+                    duration=re.search(r"timed out after (\d+)\s*s",log,re.I)
+                    diagnostic["test_timeout_seconds"]=int(duration[1]) if duration else None
+                if prefix+"test_output.txt" in z.namelist():
+                    diagnostic["test_output_bytes"]=z.getinfo(prefix+"test_output.txt").file_size
+                diagnostic["instance_report_present"]=prefix+"report.json" in z.namelist()
+        return dict(result["candidate_audit"],failure_reason=outcome.get("failure_reason"),official_status=outcome.get("official_status"),
+                    diagnostic=diagnostic,resources=sampled_resources(folder)["evaluation"])
+    case=row["instance"]
+    run=f"prediction-{row['run']}-1"
+    prefix=f"logs/run_evaluation/{run}/runtime-candidate/{case}/"
+    with ZipFile(folder/"evaluation.zip") as z:
+        summary=json.loads(z.read(f"evidence/runtime-candidate.{run}.json"))
+        detail=json.loads(z.read(prefix+"report.json"))[case]
+        outcome=json.loads(z.read("evidence/outcome.json"))
+    check(summary["total_instances"]==1 and summary["submitted_ids"]==summary["completed_ids"]==[case]
+          and summary[row["status"]+"_ids"]==[case] and detail["patch_successfully_applied"] is True
+          and detail["resolved"]==(row["status"]=="resolved") and outcome["instance_id"]==case
+          and outcome["official_status"]==row["status"] and outcome["has_test_output"],
+          "Candidate score and official raw reports differ")
+    return dict(result["candidate_audit"],official_flags=[n for n in ("infra_failure_ids","ambiguous_failure_ids")
+                                                         if case in summary.get(n,[])],
+                official_tests={kind:{k:len(v) for k,v in values.items()} for kind,values in detail["tests_status"].items()})
 
 
 def audit_agent(folder, row):
@@ -156,7 +199,7 @@ def low_yield(tools):
 
 def totals(rows):
     return {"n":len(rows), "solved":sum(r["status"]=="resolved" for r in rows),
-            **{k:sum(r[k] for r in rows) for k in ("model_calls","tool_calls","rounded_minutes","seconds","recovered","triggers")},
+            **{k:sum(r[k] for r in rows) for k in ("model_calls","tool_calls","rounded_minutes","seconds","recovered","triggers","low_yield_repeats")},
             "empty":sum(r["empty"] for r in rows),"timeouts":sum(len(r["timeouts"]) for r in rows),
             "peak_prompt":max((r["peak_prompt"] for r in rows),default=None),
             "cny":str(sum((Decimal(r["cny"]) for r in rows),Decimal(0))),
@@ -196,10 +239,16 @@ def paired(candidate,control):
         return None
     return dict(instance=candidate["instance"],first_action_difference=first_difference(candidate["actions"],control["actions"]),
                 first_request_difference=first_difference(candidate["wires"],control["wires"]),
+                overlapping_calls=min(len(control["wires"]),len(candidate["wires"])),
+                extra_candidate_calls=max(0,len(candidate["wires"])-len(control["wires"])),
+                extra_control_calls=max(0,len(control["wires"])-len(candidate["wires"])),
                 same_fingerprints=candidate["fingerprints"]==control["fingerprints"],
                 resolution_delta=int(candidate["status"]=="resolved")-int(control["status"]=="resolved"),
                 model_call_delta=candidate["model_calls"]-control["model_calls"],
-                cost_delta=str(Decimal(candidate["cny"])-Decimal(control["cny"])))
+                tool_call_delta=candidate["tool_calls"]-control["tool_calls"],
+                seconds_delta=candidate["seconds"]-control["seconds"],
+                cost_delta=str(Decimal(candidate["cny"])-Decimal(control["cny"])),
+                fixed_offpeak_cost_delta=str(Decimal(candidate["fixed_offpeak_cny"])-Decimal(control["fixed_offpeak_cny"])))
 
 
 def choose(qualified, groups):
@@ -235,13 +284,75 @@ def comparison(spec, measured, controls, rules):
         result="incomplete" if missing else screen(a,b,rules)
         comparisons[arm]=dict(candidate=a,control=b,pairs=pairs,missing=missing,expected=len(expected),screen=result)
         if pairs:
-            for metric in ("model_call_delta","cost_delta"):
+            for metric in ("model_call_delta","tool_call_delta","cost_delta","fixed_offpeak_cost_delta","seconds_delta"):
                 deltas=[Decimal(str(p[metric])) for p in pairs]
                 sensitivity=[sum(deltas)-d for d in deltas] if len(deltas)>1 else []
                 comparisons[arm][metric]={"median":str(median(deltas)),
                                           "leave_one_total_range":[str(min(sensitivity)),str(max(sensitivity))] if sensitivity else []}
     winner=choose([a for a,v in comparisons.items() if v["screen"]=="qualified"],groups)
     return comparisons, (None if any(v["missing"] for v in comparisons.values()) or not arms else winner)
+
+
+def git_blob(revision,path):
+    check(re.fullmatch(r"[a-f0-9]{40}",revision) is not None,"Incomplete experiment commit")
+    return subprocess.check_output(["git","-C",str(ROOT),"-c","safe.directory="+ROOT.as_posix(),
+                                    "cat-file","blob",revision+":"+path])
+
+
+def discovery_freeze(data, protocol):
+    cells=protocol["waves"]["discovery"]["cells"]
+    observed=[r for r in data["agents"] if r["wave"]=="discovery"]
+    keyed={(r["instance"],r["policy"]):r for r in observed}
+    registered=[(c["instance"],c["policy"]) for c in cells]
+    check(len(registered)==len(set(registered))==len(keyed)==len(observed)==7 and set(registered)==set(keyed)
+          and all(r["status"] in SCORED for r in observed), "Seven complete preregistered agent scores are required")
+    historical={r["instance"]:r for r in data["historical"]}
+    check({i:r["run"] for i,r in historical.items()}==protocol["historical_full"], "Historical control differs")
+    comparisons,winner=comparison(protocol["waves"]["discovery"],keyed,historical,protocol["selection"])
+    check(winner is not None and winner==data["discovery_choice"], "Discovery selection is unavailable or inconsistent")
+    check(not any(r.get("wave")=="validation" for r in data["agents"]) and
+          not any(r["wave"]=="validation" and r["reason"]!="not_dispatched" for r in data["pending"]),
+          "Cannot freeze after independent validation was dispatched")
+    revisions={r["sha"] for r in observed}
+    check(len(revisions)==1,"Discovery arms used different source commits")
+    revision=revisions.pop()
+    frozen=json.loads(git_blob(revision,"experiments/decision-protocol.json"))
+    check(all(frozen[k]==protocol[k] for k in ("historical_full","selection","baseline_revision"))
+          and frozen["waves"]["discovery"]==protocol["waves"]["discovery"], "Original discovery protocol differs")
+    return dict(frozen_policy=winner,implementation_commit=revision,baseline_revision=protocol["baseline_revision"],
+                implementation_sha256={path:hashlib.sha256(git_blob(revision,path)).hexdigest() for path in ALGORITHM_FILES},
+                rules=protocol["selection"],historical_full=protocol["historical_full"],
+                discovery_runs=[{k:keyed[pair][k] for k in ("instance","policy","run","status")} for pair in registered],
+                comparisons=comparisons)
+
+
+def verify_validation_source(revision, winner, discovery, registration):
+    freeze=json.loads(git_blob(revision,"experiments/decision-selection.json"))
+    spec=json.loads(git_blob(revision,"experiments/decision-protocol.json"))["waves"]["validation"]
+    check(freeze["frozen_policy"]==winner and spec==registration
+          and {r["sha"] for r in discovery}=={freeze["implementation_commit"]}
+          and {(r["instance"],r["policy"],r["run"],r["status"]) for r in discovery}==
+              {(r["instance"],r["policy"],r["run"],r["status"]) for r in freeze["discovery_runs"]},
+          "Validation registration or selection differs from the actual discovery evidence")
+    hashes={path:hashlib.sha256(git_blob(revision,path)).hexdigest() for path in ALGORITHM_FILES}
+    check(hashes==freeze["implementation_sha256"],"Validation changed the frozen implementation")
+
+
+def write_freeze(selection,path):
+    # Exclusive creation keeps an archived selection immutable across later invocations.
+    payload=json.dumps(selection,indent=2,ensure_ascii=False,allow_nan=False)+"\n"
+    with path.open("x",encoding="utf8",newline="\n") as stream:
+        stream.write(payload)
+
+
+def recommendation(discovery,validation):
+    if discovery is None:
+        return "discovery_incomplete"
+    if discovery=="full":
+        return "retain_full_after_discovery"
+    if validation is None:
+        return "independent_comparison_incomplete"
+    return "retain_full_after_validation" if validation=="full" else "validation_supports_selected_arm"
 
 
 def analyze():
@@ -266,11 +377,10 @@ def analyze():
         folder=STORE/str(row["run"])
         if wave=="candidate":
             verify_files(folder,row)
-            audit=candidate_stats(folder,row)
-            check(audit["status"]==row["status"] and row["model_calls"]==0,"Candidate grade differs")
+            audit=official_candidate(folder,row)
             candidates.append(dict(source=row["source_run"],instance=row["instance"],run=row["run"],
                                    sha256=row["candidate_sha256"],status=row["status"],minutes=row["rounded_job_minutes"],
-                                   original_status="empty_patch",audit=audit["candidate_audit"]))
+                                   original_status="empty_patch",audit=audit))
         elif row.get("status") not in SCORED or row.get("uncertain") or row.get("uncertain_tariff"):
             pending.append(dict(wave=wave,cell=cell,run=row["run"],reason=row.get("failure_reason") or row["status"]))
         else:
@@ -291,12 +401,15 @@ def analyze():
             winner=selection
         else:
             check(winner not in (None,"full") and set(c)=={winner},"Validation arm differs from discovery selection")
+            for rev in {r["sha"] for r in ledger if r["wave"]=="validation"}:
+                verify_validation_source(rev,winner,[r for r in agents if r["wave"]=="discovery"],protocol["waves"][wave])
             validation_choice=selection
     known=[r for r in ledger if r["state"]=="finished" and r.get("estimated_cny") is not None
            and not r.get("uncertain") and not r.get("uncertain_tariff")]
     held_money=sum((Decimal(r["held_cny"]) for r in ledger),Decimal(0))
     held_minutes=sum(r["held_minutes"] for r in ledger)
-    return dict(discovery_choice=winner,validation_choice=validation_choice,comparisons=comparisons,historical=list(historical.values()),agents=agents,
+    return dict(discovery_choice=winner,validation_choice=validation_choice,recommendation=recommendation(winner,validation_choice),
+                comparisons=comparisons,historical=list(historical.values()),agents=agents,
                 candidates=candidates,pending=pending,stage_runs=len(ledger),
                 priced_completed_runs=len(known),known_cny=str(sum((Decimal(r["estimated_cny"]) for r in known),Decimal(0))),
                 held_minutes=held_minutes,held_cny=str(held_money),
@@ -315,16 +428,28 @@ def markdown(data):
                    r["termination"],f"{r['model_calls']} / {r['tool_calls']}",f"{r['usage']['prompt_tokens']} / {r['usage']['completion_tokens']}",
                    f"{r['usage']['prompt_cache_hit_tokens']} / {r['usage']['prompt_cache_miss_tokens']}",r["peak_prompt"],r["cny"],r["fixed_offpeak_cny"],
                    r["seconds"],f"{r['recovered']} / {len(r['timeouts'])}",len(r["notes"])] for r in rows])]
-    sections+=["## 独立候选验收",table(["实例","原运行","候选 SHA-256","原主动结果","候选评分","Runner 分钟"],
+    sections+=["## 独立候选验收",table(["实例","原运行","候选 SHA-256","原主动结果","候选评分","评分异常","Runner 分钟"],
               [[r["instance"],r["source"],r["sha256"],r["original_status"],
-                f"[{r['status']}](https://github.com/CY-999/CodingHarness/actions/runs/{r['run']})",r["minutes"]] for r in data["candidates"]])]
+                f"[{r['status']}](https://github.com/CY-999/CodingHarness/actions/runs/{r['run']})",
+                r["audit"].get("failure_reason"),r["minutes"]] for r in data["candidates"]])]
+    scored=[r for r in data["candidates"] if r["status"] in ("resolved","unresolved")]
+    passed=[r for r in scored if r["status"]=="resolved"]
+    sections.append(f"已获官方逐题评分的候选补丁 {len(scored)} 份，其中 {len(passed)} 份通过。"
+                    f"这批补丁来自 {len({r['instance'] for r in scored})} 个不同实例，"
+                    f"至少一份候选通过的实例有 {len({r['instance'] for r in passed})} 个。原主动提交成绩保持单列。")
     groups=[]
     for wave,arms in data["comparisons"].items():
         for arm,stats in arms.items():
             for name,values in (("Full",stats["control"]),(arm,stats["candidate"])):
                 groups.append([wave,arm,name,f"{values['n']}/{stats['expected']}",values["solved"],values["triggers"],
                                values["model_calls"],values["tool_calls"],values["cny"],stats["screen"]])
-    sections+=["## 配对筛选",table(["批次","配对候选","策略","已配对 / 预注册","解决","触发","模型","工具","时段费用 ¥","筛选"],groups),
+    sections+=["## 配对筛选","开发筛选使用预注册门槛。独立配对沿用同一尺度作描述性对照，逐题结果保留于上表。",
+               table(["批次","配对候选","策略","已配对 / 预注册","解决","触发","模型","工具","时段费用 ¥","筛选"],groups),
+               {"discovery_incomplete":"开发配对尚不完整。",
+                "retain_full_after_discovery":"开发配对完整，所有候选均未通过预注册条件，默认保留 Full。",
+                "independent_comparison_incomplete":"开发阶段选出候选，独立配对证据尚不完整。",
+                "retain_full_after_validation":"独立配对完整，候选未通过筛选条件，默认保留 Full。",
+                "validation_supports_selected_arm":"独立配对完整，候选通过筛选条件。"}[data["recommendation"]],
                f"已结算 {data['priced_completed_runs']}/{data['stage_runs']} 个已派发运行，已核实用量对应 ¥{data['known_cny']}。"
                f"逐作业计 {data['rounded_minutes']} 分钟，含预留可用 ¥{data['available_cny']}、{data['available_minutes']} 分钟。"]
     if data["pending"]:
@@ -336,8 +461,11 @@ def markdown(data):
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--markdown",type=Path)
+    p.add_argument("--freeze-discovery",action="store_true",help="Create the write-once discovery selection before validation")
     args=p.parse_args()
     report=analyze()
+    if args.freeze_discovery:
+        write_freeze(discovery_freeze(report,read(PROTOCOL)),ROOT/"experiments/decision-selection.json")
     save(STORE/"results.json",report)
     if args.markdown:
         with args.markdown.open("x",encoding="utf8") as f:

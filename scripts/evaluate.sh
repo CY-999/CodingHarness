@@ -8,6 +8,7 @@ if [[ $# == 1 && $1 == --gold ]]; then
   export DATA_REV=b0dde1093fe417d83b7184254edf8199c1f0dff5
   export IMAGE=swebench/sweb.eval.x86_64.sympy_1776_sympy-20590
   digest=sha256:bcdff110a35d19a6838fde5f678d1b5103610234bd034e5703df46878aad3b63
+  build_lock=''
   timeout=900
 else
   [[ $# == 2 && -f $2 && $2 == *.jsonl ]]
@@ -17,10 +18,11 @@ else
   [[ "$INSTANCE" != sympy__sympy-20590 ]]
   flags=()
   if [[ "${CONTEXT_STUDY:-}" == true ]]; then flags+=(--study); fi
-  task=$(python scripts/study_tasks.py "$INSTANCE" "${flags[@]}")
+  task=$(python scripts/study_tasks.py "$INSTANCE" "${flags[@]}" --evaluation-metadata)
   DATA_REV=$(jq -er '.revision' experiments/tasks.json)
   IMAGE=$(jq -er '.image' <<< "$task")
   digest=$(jq -er '.image_digest' <<< "$task")
+  build_lock=$(jq -r '.wheel_lock // empty' <<< "$task")
   export DATA_REV IMAGE
   timeout=240
 fi
@@ -124,11 +126,6 @@ phase pull_and_unpack
 docker tag "$IMAGE@$digest" "$IMAGE:latest"
 docker image inspect --format 'platform={{.Os}}/{{.Architecture}} size_bytes={{.Size}} id={{.Id}}' "$IMAGE:latest"
 sample
-build_lock=''
-case "$INSTANCE" in
-  pytest-dev__pytest-5103|pytest-dev__pytest-8906|pallets__flask-5063|django__django-16379) build_lock=requirements/pytest-build.txt ;;
-  pylint-dev__pylint-7993) build_lock=requirements/pylint-build.txt ;;
-esac
 if [[ -n "$build_lock" ]]; then
   phase offline_build_dependencies
   EVAL_WHEELHOUSE=$(mktemp -d "$RUNNER_TEMP/sweb-build-wheels-XXXXXXXX")

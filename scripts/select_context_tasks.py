@@ -26,7 +26,7 @@ def rank(label, key):
     return hashlib.sha256(f"{SEED}/{label}/{key}".encode()).hexdigest()
 
 
-def read_inputs(base):
+def read_inputs(base, *, expected_holdout_sha256=None, excluded_ids=()):
     path = f"datasets/{base['dataset']}@{base['revision']}/data/test-00000-of-00001.parquet"
     with HfFileSystem(token=False).open(path, "rb") as stream:
         ids = pq.read_table(stream, columns=["instance_id"]).column(0).to_pylist()
@@ -35,10 +35,16 @@ def read_inputs(base):
         seen = {t["instance_id"] for t in base["tasks"]} | {"sympy__sympy-20590"}
         available = sorted(set(ids) - seen, key=lambda i: rank("holdout", i))
         holdout = available[:60]
-        # Reserve a disjoint pool before reading any corresponding issue text.
+        # Validate the sealed IDs before asking Parquet for any issue text.
+        if expected_holdout_sha256 is not None:
+            digest = hashlib.sha256("\n".join(sorted(holdout)).encode()).hexdigest()
+            if len(holdout) != 60 or digest != expected_holdout_sha256:
+                raise ValueError("The original registered holdout differs")
+        excluded = set(excluded_ids)
+        development_ids = [i for i in available[60:] if i not in excluded]
         stream.seek(0)
         rows = pq.read_table(stream, columns=COLUMNS,
-                             filters=[("instance_id", "in", available[60:])]).to_pylist()
+                             filters=[("instance_id", "in", development_ids)]).to_pylist()
     return holdout, rows
 
 

@@ -23,8 +23,8 @@ EXTRA_RISK = re.compile(r"\b(?:auth(?:entication|orization)?|credentials?|secret
 LOCKS = ("requirements/pytest-build.txt", "requirements/pylint-build.txt")
 
 
-def order(label, value):
-    return hashlib.sha256(f"{SEED}/{label}/{value}".encode()).hexdigest()
+def order(label, value, seed=SEED):
+    return hashlib.sha256(f"{seed}/{label}/{value}".encode()).hexdigest()
 
 
 def build_metadata(row, locks):
@@ -52,15 +52,26 @@ def build_metadata(row, locks):
     return None
 
 
-def select(base, previous):
-    if (base["dataset"],base["revision"],base["split"]) != (previous["dataset"],previous["revision"],previous["split"]):
+def select(base, previous, *, seed=SEED, exclude_manifests=()):
+    snapshot = ("dataset","revision","split")
+    exclude_manifests = tuple(exclude_manifests)
+    if any(any(m[key] != base[key] for key in snapshot) for m in (previous,*exclude_manifests)):
         raise ValueError("Different original data snapshots")
-    holdout, rows = original.read_inputs(base)
+    if previous["selection"]["reserved_holdout_sha256"] != HOLDOUT_DIGEST:
+        raise ValueError("The original registered holdout differs")
+    extra_ids = set()
+    for manifest in exclude_manifests:
+        ids = [t["instance_id"] for t in manifest["tasks"]]
+        if not ids or not all(isinstance(i,str) and i for i in ids) or len(ids) != len(set(ids)):
+            raise ValueError("Expected a nonempty exclusion manifest with unique task IDs")
+        extra_ids.update(ids)
+    excluded = extra_ids | {"sympy__sympy-20590"} | {t["instance_id"] for m in (base,previous) for t in m["tasks"]}
+    holdout, rows = original.read_inputs(base, expected_holdout_sha256=HOLDOUT_DIGEST, excluded_ids=excluded)
     checksum = hashlib.sha256("\n".join(sorted(holdout)).encode()).hexdigest()
     if not (len(holdout)==len(set(holdout))==60 and
             checksum==previous["selection"]["reserved_holdout_sha256"]==HOLDOUT_DIGEST):
         raise ValueError("The original registered holdout differs")
-    excluded = set(holdout) | {"sympy__sympy-20590"} | {t["instance_id"] for m in (base,previous) for t in m["tasks"]}
+    excluded.update(holdout)
     repos = {t["repo"] for t in previous["tasks"]} - {"psf/requests"}
     pools = defaultdict(list)
     for row in rows:
@@ -73,8 +84,8 @@ def select(base, previous):
                  if line and not line.startswith("#")]
         locks[path] = {name:version for name,version in pairs}
     chosen, builds = [], {}
-    for repo in sorted(pools, key=lambda s:order("repo",s)):
-        for row in sorted(pools[repo], key=lambda r:order("case",r["instance_id"])):
+    for repo in sorted(pools, key=lambda s:order("repo",s,seed)):
+        for row in sorted(pools[repo], key=lambda r:order("case",r["instance_id"],seed)):
             image = original.image_for(row)
             if image is None:
                 continue
@@ -88,20 +99,26 @@ def select(base, previous):
             break
     if len(chosen)!=6 or len({r["repo"] for r in chosen})!=6:
         raise ValueError("Six eligible repositories are required")
-    return {**{k:base[k] for k in ("dataset","revision","split")},
-            "selection":{"seed":SEED, "reserved_holdout_size":len(holdout),"reserved_holdout_sha256":checksum,
-                         "max_compressed_bytes":original.MAX_BYTES, "public_build_metadata":builds},
-            "tasks":chosen}
+    selection = {"seed":seed, "reserved_holdout_size":len(holdout),"reserved_holdout_sha256":checksum,
+                 "max_compressed_bytes":original.MAX_BYTES, "public_build_metadata":builds}
+    if extra_ids:
+        selection["additional_excluded_count"] = len(extra_ids)
+        selection["additional_excluded_sha256"] = hashlib.sha256("\n".join(sorted(extra_ids)).encode()).hexdigest()
+    return {**{k:base[k] for k in snapshot}, "selection":selection, "tasks":chosen}
 
 
 if __name__=="__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--seed", type=int, default=SEED, help="Development ranking seed; sealed holdout is fixed")
+    parser.add_argument("--exclude-manifest", action="append", default=[], type=Path,
+                        help="Exclude every instance in an additional frozen development task manifest (repeatable)")
     args = parser.parse_args()
     if args.out.exists():
         parser.error("Output exists")
     manifests = [json.loads((original.ROOT/"experiments"/name).read_bytes()) for name in ("tasks.json","context-tasks.json")]
-    result = select(*manifests)
+    result = select(*manifests, seed=args.seed,
+                    exclude_manifests=[json.loads(p.read_bytes()) for p in args.exclude_manifest])
     with args.out.open("x",encoding="utf8") as f:
         json.dump(result,f,ensure_ascii=False,indent=2)
         f.write("\n")

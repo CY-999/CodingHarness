@@ -126,11 +126,60 @@
       ]
     },
     "validation": {
-      "enabled": false,
+      "enabled": true,
       "requires": [
         "discovery"
       ],
-      "cells": []
+      "cells": [
+        {
+          "instance": "pallets__flask-4045",
+          "policy": "full"
+        },
+        {
+          "instance": "pallets__flask-4045",
+          "policy": "execution-recovery"
+        },
+        {
+          "instance": "sympy__sympy-13647",
+          "policy": "execution-recovery"
+        },
+        {
+          "instance": "sympy__sympy-13647",
+          "policy": "full"
+        },
+        {
+          "instance": "pylint-dev__pylint-7228",
+          "policy": "full"
+        },
+        {
+          "instance": "pylint-dev__pylint-7228",
+          "policy": "execution-recovery"
+        },
+        {
+          "instance": "scikit-learn__scikit-learn-13142",
+          "policy": "execution-recovery"
+        },
+        {
+          "instance": "scikit-learn__scikit-learn-13142",
+          "policy": "full"
+        },
+        {
+          "instance": "django__django-11001",
+          "policy": "full"
+        },
+        {
+          "instance": "django__django-11001",
+          "policy": "execution-recovery"
+        },
+        {
+          "instance": "sphinx-doc__sphinx-8713",
+          "policy": "execution-recovery"
+        },
+        {
+          "instance": "sphinx-doc__sphinx-8713",
+          "policy": "full"
+        }
+      ]
     }
   }
 }
