@@ -1,5 +1,7 @@
 # CodingHarness
 
+默认使用 Reliable Runtime + Full Context。六个新实例的配对验证中，单独恢复的累计模型费用降低 29.4%，节省集中在未触发恢复的 Pylint 实例。完整配对的官方解决数持平。[独立验证及默认策略依据](docs/decision-results.md) · [逐题指标](docs/decision-metrics.md)
+
 执行与决策实验以 Full Context 为对照，比较工具超时后恢复工作树，以及在测试受阻、进展停滞和临近交付时提示 Agent。`python -m scripts.decision_replay` 重放已归档轨迹，`python -m scripts.decision_study status` 查看本阶段账本，`python -m scripts.decision_results` 从本地证据复算逐题结果。公开仓库的手动作业只上传加密的实验产物，解密材料由实验操作者本地保存。[运行机制](docs/decision-runtime.md) · [实验协议](experiments/decision-protocol.md)
 
 自适应上下文研究在工具反馈首次进入请求时选择证据，并按代码差异与本地测试范围跟踪验证状态。固定样本、模型参数和仓库镜像后，在独立 Runner 上分别推理和评分。可在仓库根目录执行 `python -m scripts.adaptive_study status` 查看阶段账本，执行 `python -m scripts.adaptive_report` 用已归档的请求和评分复算结果。[方法](docs/adaptive-context.md) · [真实结果](docs/adaptive-results.md) · [实验协议](experiments/adaptive-protocol.md)

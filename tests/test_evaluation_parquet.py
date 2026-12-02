@@ -1,60 +1,21 @@
-import base64
-import hashlib
 from io import BytesIO
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from zipfile import ZipFile
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-class DecisionRegrade(unittest.TestCase):
-    def test_only_the_handoff_can_access_the_original_prediction(self):
-        workflow=yaml.safe_load((ROOT/".github/workflows/decision-regrade.yml").read_bytes())
-        self.assertEqual(set(workflow.get(True,workflow.get("on"))),{"workflow_dispatch"})
-        self.assertEqual(workflow["permissions"],{"contents":"read"})
-        job=workflow["jobs"]["evaluation"]
-        self.assertEqual(job["timeout-minutes"],8)
-        steps=job["steps"]
-        handoff,=[s for s in steps if "secrets." in json.dumps(s)]
-        self.assertEqual(handoff["env"],{"ORIGINAL_JSONL_B64":"${{ secrets.CH_SCORE_46823398036 }}"})
-        self.assertNotIn("DEEPSEEK",json.dumps(workflow))
-        self.assertIn("env -i",next(s["run"] for s in steps if s.get("id")=="grade"))
-        script=handoff["run"].split("python -I - <<'PY'\n",1)[1].split("\nPY",1)[0]
-        def transfer(raw, directory):
-            env={**os.environ,"RUNNER_TEMP":directory,"ORIGINAL_JSONL_B64":base64.b64encode(raw).decode()}
-            return subprocess.run([sys.executable,"-I","-"],input=script,text=True,env=env,capture_output=True)
-        with TemporaryDirectory() as tmp:
-            # Same encoded size as the registered submission, different content.
-            result=transfer(b"X"*1069,tmp)
-            self.assertNotEqual(result.returncode,0)
-            self.assertIn("checksum mismatch",result.stderr)
-            output=Path(tmp)/"original"
-            self.assertFalse(output.exists())
-            # The original artifact is available only in the operator's private local archive.
-            archive=ROOT/"artifacts/decision-study/46823398036/prediction.zip"
-            if archive.is_file():
-                with ZipFile(archive) as z:
-                    raw=z.read("prediction.jsonl")
-                self.assertEqual(transfer(raw,tmp).returncode,0)
-                self.assertEqual((output/"prediction.jsonl").read_bytes(),raw)
-                proof=json.loads((output/"regrade-audit.json").read_bytes())
-                self.assertEqual(proof["source_run"],46823398036)
-                self.assertEqual(proof["prediction_jsonl_sha256"],hashlib.sha256(raw).hexdigest())
-                self.assertEqual(proof["prediction_sha256"],hashlib.sha256(json.loads(raw)["model_patch"].encode()).hexdigest())
-
+class EvaluationParquet(unittest.TestCase):
     def test_official_dataset_projection_matches_filtered_parquet_and_closes_stream(self):
         shell=(ROOT/"scripts/evaluate.sh").read_text()
         reader=shell.split('python - "$instance_file" "$prediction" <<\'PY\'\n',1)[1].split("\nPY\n",1)[0]

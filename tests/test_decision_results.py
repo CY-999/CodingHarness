@@ -1,4 +1,3 @@
-import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -6,7 +5,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from scripts.decision_results import (audit_regrade, choose, comparison, discovery_freeze, official_candidate, paired,
+from scripts.decision_results import (choose, comparison, discovery_freeze, match_grade_inputs, official_candidate, paired,
                                      recommendation, screen, verify_validation_source, write_freeze)
 
 
@@ -27,43 +26,19 @@ def record(case, solved=True, cost="0.1"):
 
 
 class DecisionResults(unittest.TestCase):
-    def test_regrade_uses_identical_submitted_jsonl_and_keeps_original_time_and_failure(self):
-        source=dict(run=1,sha="a"*40,wave="validation",status="unscored",termination="Submitted",instance="case",
-                    workflow_seconds=100,rounded_job_minutes=2)
-        patch_bytes=b"diff\n"
-        patch_sha=hashlib.sha256(patch_bytes).hexdigest()
-        raw=(json.dumps({"instance_id":"case","model_name_or_path":"deepseek-flash","model_patch":patch_bytes.decode()})+"\n").encode()
-        row=dict(run=2,source_run=1,sha="b"*40,wave="validation-regrade",policy="original-prediction",status="resolved",
-                 instance="case",model_calls=0,candidate_sha256=patch_sha,runner_seconds=55,rounded_job_minutes=1)
-        expected=dict(source_run=1,source_head_sha=source["sha"],instance_id="case",prediction_sha256=patch_sha,
-                      prediction_jsonl_sha256=hashlib.sha256(raw).hexdigest())
-        with tempfile.TemporaryDirectory() as tmp,patch("scripts.decision_results.verify_files"):
-            orig,new=Path(tmp)/"orig",Path(tmp)/"new"
-            orig.mkdir()
-            new.mkdir()
-            with ZipFile(orig/"prediction.zip","w") as z:
-                z.writestr("prediction.jsonl",raw)
-            with ZipFile(orig/"evaluation.zip","w") as z:
-                z.writestr("evidence/run.log","2026-12-02T06:18:34Z dataset\nterminate called without an active exception\nexit_code=134\n")
-            start,end="2026-12-02T01:00:00Z","2026-12-02T01:01:00Z"
-            (orig/"github-jobs.json").write_text(json.dumps({"jobs":[{"steps":[{"name":name,"started_at":start,"completed_at":end}
-                                  for name in ("Run context agent","Score isolated submitted patch")]}]}))
-            (new/"github-run.json").write_text(json.dumps({"created_at":start,"updated_at":end}))
-            def archive(applied):
-                with ZipFile(new/"evaluation.zip","w") as z:
-                    z.writestr("evidence/regrade-audit.json",json.dumps(expected))
-                    z.writestr("evidence/deepseek-flash.prediction-2-1.json",json.dumps(dict(total_instances=1,
-                               resolved_ids=["case"],completed_ids=["case"],submitted_ids=["case"])))
-                    z.writestr("evidence/outcome.json",json.dumps(dict(instance_id="case",official_status="resolved",has_test_output=True)))
-                    prefix="logs/run_evaluation/prediction-2-1/deepseek-flash/case/"
-                    z.writestr(prefix+"report.json",json.dumps({"case":{"resolved":True,"patch_successfully_applied":True,"tests_status":{}}}))
-                    z.writestr(prefix+"patch.diff",applied)
-            archive(patch_bytes)
-            audit=audit_regrade(new,row,orig,source)
-            self.assertEqual((audit["original_status"],audit["status"],audit["seconds"],audit["model_calls"]),("unscored","resolved",60,0))
-            archive(b"different")
-            with self.assertRaisesRegex(ValueError,"applied bytes"):
-                audit_regrade(new,row,orig,source)
+    def test_equivalent_score_requires_same_full_jsonl_task_and_grader_contract(self):
+        raw=b'{"instance_id":"case","model_name_or_path":"deepseek-flash","model_patch":"diff"}\n'
+        a=dict(instance="case",sha="a"*40,contract={"base":"v1"})
+        manifest={"image":"digest","dataset":"v1"}
+        self.assertEqual(match_grade_inputs(a,a,raw,raw,manifest,manifest),b"diff")
+        for b,other,settings in [(dict(a,instance="wrong"),raw,manifest),
+                                  (dict(a,contract={"base":"v2"}),raw,manifest),
+                                  (a,raw,dict(manifest,image="other")),(a,raw+b"\n",manifest)]:
+            with self.assertRaises(ValueError):
+                match_grade_inputs(a,b,raw,other,manifest,settings)
+        fake=raw.replace(b'"instance_id":"case"',b'"instance_id":"other"')
+        with self.assertRaisesRegex(ValueError,"Unexpected scoring input"):
+            match_grade_inputs(a,a,fake,fake,manifest,manifest)
 
     def test_freeze_uses_archived_revision_and_cannot_overwrite_or_follow_validation(self):
         short,long="execution-recovery","decision-recovery"

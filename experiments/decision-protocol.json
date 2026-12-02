@@ -182,6 +182,8 @@
       ]
     },
     "validation-regrade": {
+      "enabled": false,
+      "disposition": "No dispatch. One-off transfer of the original prediction to a public repository secret was denied. Source inference and first grading failure are retained.",
       "requires": [
         "validation"
       ],
